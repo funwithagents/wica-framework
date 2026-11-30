@@ -2,7 +2,7 @@
 
 **WICA is an agentic framework for agents that take multimodal inputs and produce multimodal outputs**, such as a social robot that hears, sees and speaks, or an assistant that watches sensors and acts on them. It runs on a hosted model or, fully local, on one you run on your own machine.
 
-https://github.com/user-attachments/assets/dc215afb-e7fd-47b4-a0f5-0a4e394e2bf1
+https://github.com/user-attachments/assets/de78dc32-92d1-4b9a-8ae2-7659202909a2
 
 How it works:
 
