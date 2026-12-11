@@ -15,6 +15,7 @@ How it works:
 
 - [docs/getting-started.md](docs/getting-started.md): your first agent on the scripted `fake` provider, then on a real model.
 - [docs/index.md](docs/index.md): the documentation, by task.
+- [wica-interaction](https://github.com/funwithagents/wica-interaction): if you are creating an interactive experience with an agent or a robot, the application already built on WICA.
 - On this page: [what WICA gives you](#what-wica-gives-you), [the agent's text: thinking or talking](#the-agents-text-thinking-or-talking), the [quick start](#quick-start), the [conversation demo](#the-conversation-demo).
 
 The name is the model:
@@ -25,6 +26,9 @@ The name is the model:
 | **I** | [Inputs](specs/inputs.md) | External multimodal data entering the World (speech, a camera frame, a sensor event) |
 | **C** | [Commands](specs/commands.md) | The agent's unit of action on the world: asynchronous, cancellable |
 | **A** | [Agent](specs/agent.md) | The reasoning loop that observes the World and issues Commands |
+
+> [!NOTE]
+> **Creating an interactive experience with an agent or a robot?** Look at [wica-interaction](https://github.com/funwithagents/wica-interaction) first: the application built on WICA, with the bricks of an interaction already assembled (speech recognition, voices, vision, and embodiments for a laptop and robots).
 
 ## Project status
 
@@ -131,7 +135,7 @@ The repo ships a browser UI to talk to a simulated social robot and watch the fr
 uv run --group demo python -m examples.conversation_demo.app
 ```
 
-then open the address Gradio prints. It runs Anthropic's `claude-haiku-4-5` with its key from `ANTHROPIC_API_KEY`: without one, the Conversation tab says so instead of starting. Its **Secrets** tab saves the key to the demo's folder (`~/.config/wica-conversation-demo`), its **Setup** tab chooses another provider and model, installs the provider's extra and tests the key, and **Start** runs the robot. The robot's persona is `wica.md` in that folder, to edit there. `--no-start` opens the page without starting; `--folder` keeps another config. Its three panels are reusable in your own app ([docs/guides/gradio-panels.md](docs/guides/gradio-panels.md)); its design is [specs/conversation-demo.md](specs/conversation-demo.md).
+then open the address Gradio prints. It runs Anthropic's `claude-haiku-4-5` with its key from `ANTHROPIC_API_KEY`: without one, the Conversation tab says so instead of starting. Its **Secrets** tab saves the key to the demo's folder (`~/.config/wica-conversation-demo`), its **Setup** tab chooses another provider and model, installs the provider's extra and tests the key, and **Start** runs the robot. The robot's persona is `wica.md` in that folder, to edit there. `--no-start` opens the page without starting; `--folder` keeps another config. Its three panels are reusable in your own app ([docs/guides/gradio-panels.md](docs/guides/gradio-panels.md)); its design is [specs/conversation-demo.md](specs/conversation-demo.md). The robot here is simulated, its perceptions typed or clicked and its speech shown as text: for a real microphone, a real voice and a real robot, see [wica-interaction](https://github.com/funwithagents/wica-interaction).
 
 A config is a WICA document, the one `WicaConfig.from_json_file` reads: one example per provider is in `examples/configs/`. The demo runs one as it is, or edits one without running it:
 
