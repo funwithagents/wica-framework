@@ -4,6 +4,7 @@ the model's text"), specs/commands.md ("The output Command")."""
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 from collections.abc import Callable, Iterator
 from typing import Any, Literal
@@ -258,6 +259,8 @@ class Rig:
         self.commands: list[tuple[str, dict[str, Any]]] = []
         self.reactions: list[ReactionTrace] = []
         self.delay = 0.0
+        # Set once an output has read its whole text and is "speaking" (sleeping `delay`).
+        self.speaking = threading.Event()
         self.wica.world.register(
             "speech_input",
             str,
@@ -271,6 +274,7 @@ class Rig:
         ) -> str:
             """Speak out loud."""
             words = await text.read()
+            rig.speaking.set()
             try:
                 await asyncio.sleep(rig.delay)
             except asyncio.CancelledError:
@@ -499,6 +503,8 @@ def test_a_cancelled_output_keeps_only_what_was_heard(rig: Callable[..., Rig]) -
     r = rig([{"text": "aside <say>Once upon a time.</say><say>Never said.</say>"}])
     r.delay = 5.0
     r.hear("story", 1)
+    # Cancel while it speaks: before its text is read, nothing is heard yet to keep.
+    assert r.speaking.wait(5.0)
     for call_id in r.reactions[0].command_call_ids:
         r.wica.agent.cancel_command(call_id)
     wait_until(lambda: r.assistant() == ["aside <say>Once </say>"])
