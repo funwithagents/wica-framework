@@ -293,7 +293,9 @@ def test_the_persona_is_copied_into_the_folder_once_and_never_overwritten(
     persona = app.ensure_persona(tmp_path)
 
     assert persona == tmp_path / "wica.md"
-    assert persona.read_text() == app.PERSONA_FILE.read_text()
+    assert persona.read_text(encoding="utf-8") == app.PERSONA_FILE.read_text(
+        encoding="utf-8"
+    )
     persona.write_text("You are a grumpy robot.")
     app.ensure_persona(tmp_path)
     assert persona.read_text() == "You are a grumpy robot."
@@ -494,7 +496,9 @@ def test_the_session_reads_the_persona_in_the_app_s_folder(
     conversation.stop()
     assert seen[0].agent.provider == "fake"
     # With no `wica.md` next to the config, the bundled persona.
-    assert app.read_persona(tmp_path / "empty") == app.PERSONA_FILE.read_text()
+    assert app.read_persona(tmp_path / "empty") == app.PERSONA_FILE.read_text(
+        encoding="utf-8"
+    )
 
 
 def test_launching_leaves_the_working_directory_alone(

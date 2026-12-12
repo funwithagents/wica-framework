@@ -1784,17 +1784,19 @@ def test_an_unregistered_command_leaves_the_binding_and_may_come_back(loop, worl
     agent = make_agent(model, world=world, loop=loop)
     agent.register_command(_named("wave"))
     agent.register_command(_named("nod"))
+    ended: list[Any] = []
+    agent.on_reaction_ended.subscribe(ended.append)
     agent.start()
 
     world.update("input", "one")
-    wait_until(lambda: len(model.calls) == 1)
+    wait_until(lambda: len(ended) == 1)
     agent.unregister_command("wave")
     assert "wave" not in agent.commands
     world.update("input", "two")
-    wait_until(lambda: len(model.calls) == 2)
+    wait_until(lambda: len(ended) == 2)
     agent.register_command(_named("wave"))
     world.update("input", "three")
-    wait_until(lambda: len(model.calls) == 3)
+    wait_until(lambda: len(ended) == 3)
     agent.stop()
 
     bound = [sorted(b["tools"]) for b in model.bindings]
@@ -1926,12 +1928,14 @@ def test_a_persona_set_while_running_reaches_the_next_model_call(loop, world):
     )
     model = ProgrammableChatModel(respond=text_response("<noop/>"))
     agent = make_agent(model, world=world, loop=loop, system_prompt="You are terse.")
+    ended: list[Any] = []
+    agent.on_reaction_ended.subscribe(ended.append)
     agent.start()
     world.update("input", "one")
-    wait_until(lambda: len(model.calls) == 1)
+    wait_until(lambda: len(ended) == 1)
     agent.set_persona_prompt("You are cheerful.")
     world.update("input", "two")
-    wait_until(lambda: len(model.calls) == 2)
+    wait_until(lambda: len(ended) == 2)
     agent.stop()
 
     systems = [str(call[0].content) for call in model.calls]
@@ -1972,12 +1976,14 @@ def test_a_prompt_section_added_while_running_reaches_the_next_model_call(loop, 
     )
     model = ProgrammableChatModel(respond=text_response("<noop/>"))
     agent = make_agent(model, world=world, loop=loop)
+    ended: list[Any] = []
+    agent.on_reaction_ended.subscribe(ended.append)
     agent.start()
     world.update("input", "one")
-    wait_until(lambda: len(model.calls) == 1)
+    wait_until(lambda: len(ended) == 1)
     agent.add_prompt_section("hands", "## Hands\n\nYou see hand signs.")
     world.update("input", "two")
-    wait_until(lambda: len(model.calls) == 2)
+    wait_until(lambda: len(ended) == 2)
     agent.stop()
 
     systems = [str(call[0].content) for call in model.calls]
