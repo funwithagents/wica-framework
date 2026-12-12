@@ -229,6 +229,11 @@ class Wica:
         ``agent.add_prompt_section`` (see specs/agent.md, "Prompt sections")."""
         self.agent.add_prompt_section(name, text)
 
+    def update_prompt_section(self, name: str, text: str) -> None:
+        """Replace a prompt section's text, keeping its place — delegates to
+        ``agent.update_prompt_section``."""
+        self.agent.update_prompt_section(name, text)
+
     def remove_prompt_section(self, name: str) -> None:
         """Remove a prompt section by name — delegates to ``agent.remove_prompt_section``."""
         self.agent.remove_prompt_section(name)

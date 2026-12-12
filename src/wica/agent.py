@@ -1252,6 +1252,14 @@ class Agent:
         self._prompt_sections[name] = text
         self.system_prompt = self._compose_system_prompt()
 
+    def update_prompt_section(self, name: str, text: str) -> None:
+        """Replace a prompt section's text, keeping its place; an unknown name raises
+        ``ValueError``. The prompt is recomposed, as for ``add_prompt_section``."""
+        if name not in self._prompt_sections:
+            raise ValueError(f"no prompt section named {name!r}")
+        self._prompt_sections[name] = text
+        self.system_prompt = self._compose_system_prompt()
+
     def remove_prompt_section(self, name: str) -> None:
         """Remove a prompt section by name; an unknown name raises ``ValueError``. The prompt is
         recomposed, as for ``add_prompt_section``."""

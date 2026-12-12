@@ -268,6 +268,8 @@ def test_command_removal_and_prompt_sections_reach_the_agent(wica_factory):
     wica.add_prompt_section("hands", "## Hands")
     assert dict(wica.prompt_sections) == {"hands": "## Hands"}
     assert "## Hands" in wica.agent.system_prompt
+    wica.update_prompt_section("hands", "## Two hands")
+    assert "## Two hands" in wica.agent.system_prompt
     wica.remove_prompt_section("hands")
     assert "## Hands" not in wica.agent.system_prompt
 

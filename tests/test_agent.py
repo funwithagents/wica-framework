@@ -1885,6 +1885,13 @@ def test_prompt_sections_sit_between_the_persona_and_the_primer_in_order(
     assert prompt.endswith(bare[len("You are terse.\n") :])
     assert list(agent.prompt_sections) == ["hands", "voice"]
 
+    # An update keeps the section's place.
+    agent.update_prompt_section("hands", "## Hands\n\nYou see two hands.")
+    assert agent.system_prompt.startswith(
+        "You are terse.\n\n## Hands\n\nYou see two hands.\n\n## Voice\n\nYou speak."
+    )
+    assert list(agent.prompt_sections) == ["hands", "voice"]
+
     agent.remove_prompt_section("hands")
     assert agent.system_prompt.startswith("You are terse.\n\n## Voice\n\nYou speak.")
     agent.remove_prompt_section("voice")
@@ -1903,6 +1910,8 @@ def test_prompt_sections_refuse_an_empty_a_duplicate_or_an_unknown_name(
         agent.add_prompt_section("hands", "## Other")
     with pytest.raises(ValueError, match="no prompt section named 'voice'"):
         agent.remove_prompt_section("voice")
+    with pytest.raises(ValueError, match="no prompt section named 'voice'"):
+        agent.update_prompt_section("voice", "## Voice")
     assert agent.system_prompt == before
 
 
