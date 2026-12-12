@@ -39,6 +39,20 @@ The Agent auto-registers **`cancel_command(call_id)`**: the model can abort its 
 
 The transcript panel and the `on_agent_command` / `on_agent_command_ended` Events show every issuance and its end ([latency-and-traces.md](latency-and-traces.md)).
 
+## Taking a Command away
+
+An agent whose abilities change while it runs (a game started, then over) removes a Command with `wica.unregister_command(name)`. The model is bound without it from its next step; a call already issued runs to its end, so cancel it with its `call_id` if it must stop. A call the model still makes to it is an unknown Command: the response is sent back to the model with a correction. Its past calls stay in the history, which every supported provider accepts. The text that taught the model the ability goes the same way when it was added as a prompt section:
+
+```python
+wica.register_command(start_round)
+wica.add_prompt_section("game", "## The game\n\nCall `start_round` when the person wants to play.")
+...
+wica.unregister_command("start_round")
+wica.remove_prompt_section("game")
+```
+
+[../reference/api.md](../reference/api.md#the-wica-surface) has the rules.
+
 ## Make your agent speak
 
 Set one **output Command**: the function that receives what the model says to its user, whether it drives a voice, a chat bubble or a robot's mouth. By default the model speaks by writing a tag named after it in its response text (it can call it as a tool instead: [Tag or tool call](#tag-or-tool-call)):
