@@ -95,3 +95,49 @@ def test_noop_empty_reaction_live(
     finally:
         run.close()
         wica.close()
+
+
+@pytest.mark.parametrize("config_path", PROVIDER_CONFIGS, ids=lambda p: p.stem)
+def test_a_history_holding_a_call_to_a_removed_command_is_accepted(
+    config_path: Path, write_report: Callable[[Report], None]
+):
+    """A live provider given a history that holds a tool call to a Command it is no longer bound
+    to: the model calls `wave`, the Command is unregistered, and the next request — rendered with
+    that call in its history and without the tool — must still be answered (specs/commands.md,
+    "Removing a Command"). A provider refusing it fails the model call, and the reply never
+    comes."""
+    wica = real_wica(config_path)
+    spoken: list[str] = []
+
+    async def say(text: str) -> str:
+        """Speak out loud to the user."""
+        spoken.append(text)
+        return "Said it."
+
+    async def wave() -> str:
+        """Wave your arm at the user."""
+        return "Waved."
+
+    wica.set_output_command(say, as_tool=output_as_tool(config_path))
+    wica.register_command(wave)
+    wica.world.register(
+        "prompt", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    wica.start()
+    run = TestRun(wica, scenario="removed command", sut_label=config_path.stem)
+    try:
+        run.set("prompt", "Call your wave command now to wave at me.")
+        if not run.expect_action("wave", state="complete", within=WAIT_TIMEOUT).ok:
+            # The history then holds no call to remove: nothing about providers was learned.
+            pytest.skip("the model did not call wave, so the removal was not exercised")
+        # Removed at once, whatever the model does next: a later call to it is an unknown Command.
+        wica.unregister_command("wave")
+        spoken.clear()
+        run.set("prompt", "Now say goodbye in one short sentence.")
+        assert run.expect_output(within=WAIT_TIMEOUT).ok
+        assert run.expect_action("say", state="complete", within=WAIT_TIMEOUT).ok
+        assert spoken and spoken[-1].strip()
+        write_report(run.report())
+    finally:
+        run.close()
+        wica.close()

@@ -89,6 +89,16 @@ How the Agent parses the tag, delivers it, sequences several of them and records
 
 Declining to react is written in the model's text, as `<noop/>` — see [agent.md](agent.md), "The agent may choose not to act". With speech as a tag and silence as a tool call, models stopped reaching for the tool, so silence follows speech: in tool mode, where the output Command is a tool, a zero-argument `noop` tool is bound with it, and calling it is the decline. Either way it issues no Command and only the reaction record's `noop` flag reports it. The name `noop` is reserved.
 
+## Removing a Command
+
+An application whose agent gains and loses abilities while it runs needs to take a Command away, not only to add one. **`Agent.unregister_command(name)`** (mirrored on `Wica`) removes a registered application Command and rebinds the model to the remaining set.
+
+- **What it refuses.** A reserved name (`noop`, `next`, `cancel_command`) or a name not registered raises `ValueError`, changing nothing. The output Command is not a registered Command: it is cleared with `set_output_command(None)`.
+- **A call already issued runs to its end.** A step reads its binding once (see [agent.md](agent.md), "Response guards"), and a call the model issued against that binding runs the Command the binding held — even when it was removed while the model was still writing its response, and even when it was dispatched before the removal and is still running. Its entry goes terminal and its outcome reaches the model as for any other call. An application that wants such a call stopped cancels it (`Agent.cancel_command(call_id)`); removal does not, because a Command half done may leave the world in a state only its end repairs.
+- **From the next step on it is unknown.** The next step's model is bound without it, and a call to it is an unknown Command: the `unknown_command` guard rejects the response and the model is told so (see [agent.md](agent.md), "Response guards").
+- **History keeps the calls made to it.** Earlier calls stay in the history as they were made and are rendered as native tool calls, as before. Every provider accepts a tool call naming a tool it is no longer given: checked on 2026-12-12 against all five (`anthropic`, `openai`, `gemini`, `mistral`, `huggingface-hub`, the last also with the output as a tool) by a live case, `tests-e2e/test_wica.py`, which keeps checking it.
+- **The name is free again.** It may be registered again, with the same or another function.
+
 ## Command execution as a World entry (event-driven)
 
 Command execution is **stored in the World** — an in-flight Command is genuinely *current state* and fits the World's snapshot model ([world.md](world.md)). The lifecycle maps directly onto existing World primitives, with **no new machinery**:

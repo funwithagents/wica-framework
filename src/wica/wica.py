@@ -218,6 +218,26 @@ class Wica:
         duplicate or reserved name raises ``ValueError`` (see specs/commands.md)."""
         self.agent.register_command(fn)
 
+    def unregister_command(self, name: str) -> None:
+        """Remove a registered Command by name — delegates to ``agent.unregister_command``. A call
+        already issued runs to its end; a reserved or unregistered name raises ``ValueError``
+        (see specs/commands.md, "Removing a Command")."""
+        self.agent.unregister_command(name)
+
+    def add_prompt_section(self, name: str, text: str) -> None:
+        """Add a named section to the system prompt, after the persona — delegates to
+        ``agent.add_prompt_section`` (see specs/agent.md, "Prompt sections")."""
+        self.agent.add_prompt_section(name, text)
+
+    def remove_prompt_section(self, name: str) -> None:
+        """Remove a prompt section by name — delegates to ``agent.remove_prompt_section``."""
+        self.agent.remove_prompt_section(name)
+
+    @property
+    def prompt_sections(self) -> Mapping[str, str]:
+        """The prompt sections by name, in prompt order (= ``agent.prompt_sections``)."""
+        return self.agent.prompt_sections
+
     @property
     def response_guards(self) -> Mapping[str, ResponseGuard]:
         """The Agent's response guards by name, in run order (= ``agent.response_guards``). See

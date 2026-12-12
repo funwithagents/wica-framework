@@ -1762,6 +1762,180 @@ def test_register_command_rejects_duplicate_names(loop, world, private):
 
 
 @pytest.mark.parametrize("name", ["noop", "next", "cancel_command"])
+def test_unregister_command_refuses_reserved_names(loop, world, private, name):
+    agent = _dummy_agent(loop, world, private)
+    with pytest.raises(ValueError, match="reserved"):
+        agent.unregister_command(name)
+
+
+def test_unregister_command_refuses_a_name_not_registered(loop, world, private):
+    agent = _dummy_agent(loop, world, private, output_command=_named("say"))
+    with pytest.raises(ValueError, match="no command named 'wave'"):
+        agent.unregister_command("wave")
+    # The output Command is not a registered Command either.
+    with pytest.raises(ValueError, match="no command named 'say'"):
+        agent.unregister_command("say")
+
+
+def test_an_unregistered_command_leaves_the_binding_and_may_come_back(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    model = ProgrammableChatModel(respond=text_response("<noop/>"))
+    agent = make_agent(model, world=world, loop=loop)
+    agent.register_command(_named("wave"))
+    agent.register_command(_named("nod"))
+    agent.start()
+
+    world.update("input", "one")
+    wait_until(lambda: len(model.calls) == 1)
+    agent.unregister_command("wave")
+    assert "wave" not in agent.commands
+    world.update("input", "two")
+    wait_until(lambda: len(model.calls) == 2)
+    agent.register_command(_named("wave"))
+    world.update("input", "three")
+    wait_until(lambda: len(model.calls) == 3)
+    agent.stop()
+
+    bound = [sorted(b["tools"]) for b in model.bindings]
+    assert bound == [
+        ["cancel_command", "nod", "wave"],
+        ["cancel_command", "nod"],
+        ["cancel_command", "nod", "wave"],
+    ]
+
+
+def test_a_running_call_of_an_unregistered_command_runs_to_its_end(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    model = ProgrammableChatModel(
+        respond=sequence(
+            tool_call_response([("wave", {}, "call1")]), text_response("<noop/>")
+        )
+    )
+    agent = make_agent(model, world=world, loop=loop)
+    started = threading.Event()
+    release = threading.Event()
+
+    async def wave() -> str:
+        """Wave hello."""
+        started.set()
+        await asyncio.to_thread(release.wait, WAIT_TIMEOUT)
+        return "waved"
+
+    agent.register_command(wave)
+    agent.start()
+    world.update("input", "wave")
+    assert started.wait(WAIT_TIMEOUT)
+    agent.unregister_command("wave")
+    release.set()
+    key = "agent:command:c1"
+    wait_until(lambda: world.get_entry(key).current.value.state == "complete")
+    assert world.get_entry(key).current.value.result == "waved"
+    agent.stop()
+
+
+def test_a_call_from_a_step_bound_to_the_command_runs_though_it_was_unregistered_since(
+    loop, world
+):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    agent: Agent | None = None
+    issue = tool_call_response([("wave", {}, "call1")])
+
+    async def respond(messages: list[BaseMessage]) -> AIMessage:
+        # Removed while the model call is in flight: the step was bound with it.
+        assert agent is not None
+        if "wave" in agent.commands:
+            agent.unregister_command("wave")
+            return await issue(messages)
+        return await text_response("<noop/>")(messages)
+
+    model = ProgrammableChatModel(respond=respond)
+    agent = make_agent(model, world=world, loop=loop)
+
+    async def wave() -> str:
+        """Wave hello."""
+        return "waved"
+
+    agent.register_command(wave)
+    agent.start()
+    world.update("input", "wave")
+    key = "agent:command:c1"
+    wait_until(lambda: world.get_entry(key).current.value.state == "complete")
+    assert world.get_entry(key).current.value.result == "waved"
+    agent.stop()
+
+
+def test_prompt_sections_sit_between_the_persona_and_the_primer_in_order(
+    loop, world, private
+):
+    agent = _dummy_agent(loop, world, private, system_prompt="You are terse.\n")
+    bare = agent.system_prompt
+    agent.add_prompt_section("hands", "## Hands\n\nYou see hand signs.\n")
+    agent.add_prompt_section("voice", "## Voice\n\nYou speak.")
+    prompt = agent.system_prompt
+    assert prompt.startswith(
+        "You are terse.\n\n## Hands\n\nYou see hand signs.\n\n## Voice\n\nYou speak."
+    )
+    # The primer follows unchanged.
+    assert prompt.endswith(bare[len("You are terse.\n") :])
+    assert list(agent.prompt_sections) == ["hands", "voice"]
+
+    agent.remove_prompt_section("hands")
+    assert agent.system_prompt.startswith("You are terse.\n\n## Voice\n\nYou speak.")
+    agent.remove_prompt_section("voice")
+    assert agent.system_prompt == bare
+
+
+def test_prompt_sections_refuse_an_empty_a_duplicate_or_an_unknown_name(
+    loop, world, private
+):
+    agent = _dummy_agent(loop, world, private)
+    agent.add_prompt_section("hands", "## Hands")
+    before = agent.system_prompt
+    with pytest.raises(ValueError, match="needs a name"):
+        agent.add_prompt_section("", "x")
+    with pytest.raises(ValueError, match="already added"):
+        agent.add_prompt_section("hands", "## Other")
+    with pytest.raises(ValueError, match="no prompt section named 'voice'"):
+        agent.remove_prompt_section("voice")
+    assert agent.system_prompt == before
+
+
+def test_prompt_sections_survive_a_change_of_output_command(loop, world, private):
+    agent = _dummy_agent(loop, world, private)
+    agent.add_prompt_section("hands", "## Hands\n\nYou see hand signs.")
+    agent.set_output_command(_named("say"))
+    assert "## Hands\n\nYou see hand signs." in agent.system_prompt
+    assert "<say>" in agent.system_prompt
+    agent.set_output_command(None)
+    assert "## Hands\n\nYou see hand signs." in agent.system_prompt
+
+
+def test_a_prompt_section_added_while_running_reaches_the_next_model_call(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    model = ProgrammableChatModel(respond=text_response("<noop/>"))
+    agent = make_agent(model, world=world, loop=loop)
+    agent.start()
+    world.update("input", "one")
+    wait_until(lambda: len(model.calls) == 1)
+    agent.add_prompt_section("hands", "## Hands\n\nYou see hand signs.")
+    world.update("input", "two")
+    wait_until(lambda: len(model.calls) == 2)
+    agent.stop()
+
+    systems = [str(call[0].content) for call in model.calls]
+    assert "## Hands" not in systems[0]
+    assert "## Hands\n\nYou see hand signs." in systems[1]
+
+
+@pytest.mark.parametrize("name", ["noop", "next", "cancel_command"])
 def test_set_output_command_rejects_reserved_names(loop, world, private, name):
     agent = _dummy_agent(loop, world, private)
     before = agent.system_prompt

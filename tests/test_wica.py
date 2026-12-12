@@ -255,6 +255,23 @@ def test_register_command_reaches_the_agent(wica_factory):
     assert "wave" in wica.agent._commands
 
 
+def test_command_removal_and_prompt_sections_reach_the_agent(wica_factory):
+    wica = wica_factory(fake_config())
+
+    async def wave() -> str:
+        """Wave hello."""
+        return "waved"
+
+    wica.register_command(wave)
+    wica.unregister_command("wave")
+    assert "wave" not in wica.agent.commands
+    wica.add_prompt_section("hands", "## Hands")
+    assert dict(wica.prompt_sections) == {"hands": "## Hands"}
+    assert "## Hands" in wica.agent.system_prompt
+    wica.remove_prompt_section("hands")
+    assert "## Hands" not in wica.agent.system_prompt
+
+
 def test_input_drives_world_and_agent_triggers_and_a_command_event(wica_factory):
     wica = wica_factory(
         fake_config([{"tool_calls": [{"name": "wave", "args": {}}]}, {"text": "hi"}]),

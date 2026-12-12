@@ -10,7 +10,7 @@ From `wica`:
 
 | Name | What it is |
 |---|---|
-| `Wica` | The entry point: owns the loop, a `World` and an `Agent`; `init`, `start`/`stop`/`close`, `register_command`, `set_output_command`, the Events |
+| `Wica` | The entry point: owns the loop, a `World` and an `Agent`; `init`, `start`/`stop`/`close`, `register_command`/`unregister_command`, `set_output_command`, the prompt sections, the Events |
 | `World`, `WorldEntry`, `WorldEntryConfig`, `WorldEntryVersion` | The state registry (reached as `wica.world`), an entry snapshot (`key`, `type`, `current`, `previous`), its registration options, one version (`id`, `value`, `timestamp`) |
 | `TextPart`, `ImagePart`, `Content`, `ContentPart` | Provider-neutral multimodal content: `Content` is a `list` of parts, what a `serialize_fn` returns |
 | `Command` | A Command definition over a callable or an off-the-shelf LangChain tool, for a name or description override, `triggers_on_completion`, or tool wrapping |
@@ -37,6 +37,9 @@ The one constructor. It builds a `World` and an `Agent` from the config and wire
 ```
 wica.world                      # the World (below); wica.agent — the Agent, rarely needed
 wica.register_command(fn_or_command)              # a plain callable, or Command(...) for options
+wica.unregister_command(name)                     # take a Command away; a call already issued finishes
+wica.add_prompt_section(name, text)               # named text after the persona; remove_prompt_section(name)
+wica.prompt_sections                              # name -> text, in prompt order
 wica.set_output_command(fn_or_command | None, *, as_tool=False, force=True)
                                                   # the one output channel: what the model says to its user
 wica.start(); wica.stop(); wica.start()           # restartable: stop() is a pause
@@ -48,6 +51,8 @@ wica.on_<event>.subscribe(handler)                # the ten Events (below)
 ```
 
 - **`register_command(fn)`**: a sync or async function (its name and docstring become the tool's name and description), or a `Command`. Names are unique and `noop`, `next` and `cancel_command` are reserved: a duplicate or reserved name raises `ValueError`. Register before `start()`. [../guides/commands.md](../guides/commands.md).
+- **`unregister_command(name)`**: removes a registered Command and binds the model without it from the next step. A call already issued runs to its end; cancel it with its `call_id` if it must stop. A later call to it is an unknown Command, which the `unknown_command` guard sends back to the model. The name may be registered again. A reserved name or one not registered raises `ValueError`. [specs/commands.md](../../specs/commands.md), "Removing a Command".
+- **`add_prompt_section(name, text)` / `remove_prompt_section(name)`**: named text placed after the persona, in the order added, before WICA's runtime primer. Sections survive a change of output Command. Add them before `start()`; a change while running applies from the next model call and costs the cached prefix. An empty or duplicate name, or removing an unknown one, raises `ValueError`. [specs/agent.md](../../specs/agent.md), "Prompt sections".
 - **`set_output_command(fn, *, as_tool=False, force=True)`**: the one function that receives what the model says to its user (speech, a chat bubble). By default the model speaks by writing a tag named after it in its response text, and the function is not a tool; `as_tool=True` binds it as a tool the model calls instead ([The output Command as a tool call](#the-output-command-as-a-tool-call)). Setting it recomposes the system prompt, so set it before `start()`. `None` clears it: no tag is taught and all the model's text is private. The contract is [The output Command](#the-output-command).
 - **Lifecycle**: `start()` starts the World then the Agent (and the loop thread when owned); `stop()` cancels in-flight Commands and stops both, keeping registrations, values, subscriptions and history; `close()` stops if needed and releases the loop. `start()` on a running Wica is a no-op; `start()` after `close()` raises `RuntimeError`.
 - **Response guards** check every model response before it is used, and send a wrong one back to the model: [Response guards](#response-guards).
@@ -220,7 +225,7 @@ Each is an `Event[T]` you `.subscribe(handler)` on, multi-consumer, emitted on t
 | `ConfigError` | the loaders, `AgentConfig`, `Wica.init` | A missing, unknown or mistyped key, an invalid field combination; an unreadable prompt file; a `history_budget` with no known context window |
 | `MissingSecretError` | `Wica.init` | No key under the variable the config reads (`api_key_env`, or the provider's default), in `secrets` or the environment (a `ConfigError` subclass; `.variable` names it). `MissingEnvError` is its deprecated former name |
 | `ImportError` | `Wica.init` | The selected provider's extra is not installed; the message names it |
-| `ValueError` | `register_command`, `set_output_command`, `remove_response_guard`, `add_response_guard`, `world.register`, `Command` | A duplicate or reserved Command name; an output Command whose name or signature does not fit [the contract](#the-output-command); an unknown or duplicate guard name; an invalid World key or an already registered one; a name or description override on a `BaseTool` |
+| `ValueError` | `register_command`, `unregister_command`, `set_output_command`, `remove_response_guard`, `add_response_guard`, `add_prompt_section`, `remove_prompt_section`, `world.register`, `Command` | A duplicate, reserved or unregistered Command name; a prompt section name empty, already added or unknown; an output Command whose name or signature does not fit [the contract](#the-output-command); an unknown or duplicate guard name; an invalid World key or an already registered one; a name or description override on a `BaseTool` |
 | `TypeError` | `world.update` | A value that is not of the entry's declared type (`None` is always allowed) |
 | `RuntimeError` | `world.update`, `start`, `stop`, `close` | `update()` while not running; `start()` after `close()`, or on an injected loop that is not running; `stop()`/`close()` called from the Wica's own loop thread |
 

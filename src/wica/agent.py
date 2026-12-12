@@ -1085,13 +1085,18 @@ class Agent:
         self._output_force = True
         self._output_tool: Command | None = None
         # The system prompt the model receives is composed: the resolved persona (verbatim) followed
-        # by the WICA runtime primer (+ the output clause when an output Command is set). The persona
-        # is resolved once here (reading the prompt file if that's the form given) and kept, so
-        # set_output_command can recompose the prompt — the only thing that changes its content —
-        # without touching the file again. In the intended flow (wire, then start) the combined
+        # by the application's prompt sections, then the WICA runtime primer (+ the output clause
+        # when an output Command is set). The persona is resolved once here (reading the prompt file
+        # if that's the form given) and kept, so set_output_command and the prompt-section methods
+        # can recompose the prompt — the only things that change its content — without touching
+        # the file again. In the intended flow (wire, then start) the combined
         # string is fixed before the first step and stays in the cached deep prefix. See
         # specs/agent.md ("System prompt composition").
         self._persona = resolve_system_prompt(config)
+        # The application's named prompt sections, in the order added, composed between the persona
+        # and the primer (add_prompt_section / remove_prompt_section). See specs/agent.md
+        # ("Prompt sections").
+        self._prompt_sections: dict[str, str] = {}
         # None = unbounded. X keeps the last X reactions: history grows to 2X, then is cut back to
         # X at step start (hysteresis keeps the cached prefix stable). See specs/agent.md
         # ("History window").
@@ -1235,18 +1240,45 @@ class Agent:
             raise ValueError(f"no response guard named {name!r}")
         del self._guards[name]
 
+    def add_prompt_section(self, name: str, text: str) -> None:
+        """Add a named section to the system prompt, after the persona and the sections already
+        added, before the WICA runtime primer. An empty name or a name already added raises
+        ``ValueError``. The prompt is recomposed: the next model call uses it, a call in flight
+        keeps the one it started with. See specs/agent.md ("Prompt sections")."""
+        if not name:
+            raise ValueError("a prompt section needs a name")
+        if name in self._prompt_sections:
+            raise ValueError(f"prompt section {name!r} is already added")
+        self._prompt_sections[name] = text
+        self.system_prompt = self._compose_system_prompt()
+
+    def remove_prompt_section(self, name: str) -> None:
+        """Remove a prompt section by name; an unknown name raises ``ValueError``. The prompt is
+        recomposed, as for ``add_prompt_section``."""
+        if name not in self._prompt_sections:
+            raise ValueError(f"no prompt section named {name!r}")
+        del self._prompt_sections[name]
+        self.system_prompt = self._compose_system_prompt()
+
+    @property
+    def prompt_sections(self) -> Mapping[str, str]:
+        """Read-only view of the prompt sections by name, in prompt order. Live view."""
+        return MappingProxyType(self._prompt_sections)
+
     def _compose_system_prompt(self) -> str:
-        """The persona followed by the WICA runtime primer: perception + acting, the
+        """The persona and the application's prompt sections (each after a blank line), followed
+        by the WICA runtime primer: perception + acting, the
         history-window clause (only with a bounded history), the output clause (the output
         Command's tag, or that nobody reads the text), the silence clause, and the continuation
         clause (an output Command and a <next> note that is not turned off). See specs/agent.md
         ("System prompt composition")."""
+        persona = self._persona_with_sections()
         primer = _RUNTIME_PRIMER
         if self._history_reactions is not None or self._history_high is not None:
             primer += _HISTORY_WINDOW_PROMPT
         command, signature = self._output_command, self._output_signature
         if command is None or signature is None:
-            return self._persona + primer + _NO_OUTPUT_PROMPT + _SILENCE_PROMPT
+            return persona + primer + _NO_OUTPUT_PROMPT + _SILENCE_PROMPT
         name = command.name
         description = command.description.strip()
         if self._output_as_tool:
@@ -1254,7 +1286,7 @@ class Agent:
                 name=name,
                 description=f" What {name} does: {description}" if description else "",
             )
-            return self._persona + primer + _TOOL_SILENCE_PROMPT
+            return persona + primer + _TOOL_SILENCE_PROMPT
         attributes = ""
         if signature.attributes:
             described = "; ".join(
@@ -1277,7 +1309,15 @@ class Agent:
             primer += _NO_NEXT_PROMPT.format(name=name)
         else:
             primer += _NEXT_PROMPT.format(name=name)
-        return self._persona + primer
+        return persona + primer
+
+    def _persona_with_sections(self) -> str:
+        """The persona, then each non-blank prompt section, one blank line between them; the
+        persona alone, verbatim, when there is none."""
+        sections = [t.strip("\n") for t in self._prompt_sections.values() if t.strip()]
+        if not sections:
+            return self._persona
+        return "\n\n".join([self._persona.rstrip("\n"), *sections])
 
     def set_output_command(
         self,
@@ -1383,6 +1423,21 @@ class Agent:
         if command.name in self._commands:
             raise ValueError(f"command {command.name!r} is already registered")
         self._attach_command(command)
+
+    def unregister_command(self, name: str) -> None:
+        """Remove a registered application Command by name and rebind the model without it. A
+        reserved name (``noop``, ``next``, ``cancel_command``) or a name not registered raises
+        ``ValueError``. A call already dispatched runs to its end, and so does a call in a
+        response whose step was bound to the Command; the next step's model is bound without it,
+        and a call to it from there on is an unknown Command. The name may be registered again.
+        See specs/commands.md ("Removing a Command")."""
+        if name in _RESERVED_COMMAND_NAMES:
+            raise ValueError(f"command name {name!r} is reserved by WICA")
+        if name not in self._commands:
+            raise ValueError(f"no command named {name!r} is registered")
+        del self._commands[name]
+        self._rebind_model()
+        _logger.debug("unregistered command %r", name)
 
     def _attach_command(self, command: Command) -> None:
         """Store the Command and rebind the model to the full current tool set."""
@@ -1898,7 +1953,7 @@ class Agent:
                     )
                 self._deliver_tool_output(tool_session, call_id, record, args, builder)
                 continue
-            self._dispatch_command(call_id, call["name"], args)
+            self._dispatch_command(call_id, call["name"], args, bound.get(call["name"]))
             builder.command_call_ids.append(call_id)
         if builder.first_input_tokens is not None:
             self._apply_history_budget(builder.first_input_tokens)
@@ -2560,7 +2615,13 @@ class Agent:
             if not self._world.is_registered(f"{_COMMAND_KEY_PREFIX}{call_id}"):
                 return call_id
 
-    def _dispatch_command(self, call_id: str, name: str, args: dict[str, Any]) -> None:
+    def _dispatch_command(
+        self,
+        call_id: str,
+        name: str,
+        args: dict[str, Any],
+        command: Command | None,
+    ) -> None:
         _logger.debug(
             "dispatching command %s(%s) call_id=%s", name, _format_args(args), call_id
         )
@@ -2573,9 +2634,10 @@ class Agent:
         # either way, so a concurrent step can observe running work and cancel it (barge-in). A
         # name matching no registered Command registers with True and then fails in _run_command.
         # See specs/commands.md ("The `Command` object", "The output Command").
-        registered = self._commands.get(name)
+        # The Command is the one the step was bound to (`command`, read from its binding), so a call
+        # runs even when its Command was unregistered since the step started.
         triggers_llm_call = (
-            registered.triggers_on_completion if registered is not None else True
+            command.triggers_on_completion if command is not None else True
         )
         self._world.register(
             key,
@@ -2606,7 +2668,9 @@ class Agent:
             "wica.agent.command",
             attributes={"wica.command.name": name, "wica.call_id": call_id},
         )
-        task = self._track_task(self._run_command(key, call_id, name, args, span))
+        task = self._track_task(
+            self._run_command(key, call_id, name, args, command, span)
+        )
         self._running_tasks[key] = task
 
     async def _run_command(
@@ -2615,6 +2679,7 @@ class Agent:
         call_id: str,
         name: str,
         args: dict[str, Any],
+        command: Command | None,
         span: otel_trace.Span,
     ) -> None:
         _logger.debug(
@@ -2627,9 +2692,8 @@ class Agent:
         # specs/instrumentation.md ("Layer 2").
         with otel_trace.use_span(span, end_on_exit=True):
             try:
-                command = self._commands.get(name)
                 if command is None:
-                    # The model named a tool the Agent never bound (or one unregistered since).
+                    # The model named a tool the step's binding did not hold.
                     # Fail the entry with a readable error rather than the bare KeyError repr
                     # ("'ghost'").
                     raise LookupError(f"unknown command {name!r}")
