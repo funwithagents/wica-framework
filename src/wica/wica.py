@@ -224,6 +224,16 @@ class Wica:
         (see specs/commands.md, "Removing a Command")."""
         self.agent.unregister_command(name)
 
+    def set_persona_prompt(self, text: str) -> None:
+        """Set the persona, the text that opens the system prompt — delegates to
+        ``agent.set_persona_prompt`` (see specs/agent.md, "The persona")."""
+        self.agent.set_persona_prompt(text)
+
+    @property
+    def persona_prompt(self) -> str:
+        """The persona as last set (= ``agent.persona_prompt``)."""
+        return self.agent.persona_prompt
+
     def add_prompt_section(self, name: str, text: str) -> None:
         """Add a named section to the system prompt, after the persona — delegates to
         ``agent.add_prompt_section`` (see specs/agent.md, "Prompt sections")."""

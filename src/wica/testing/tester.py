@@ -78,7 +78,6 @@ def build_tester(
             "agent": {
                 "provider": "fake",
                 "model": "tester",
-                "system_prompt": persona,
                 "model_kwargs": {
                     "script": script,
                     "delay_s": 0,
@@ -88,6 +87,7 @@ def build_tester(
         }
     )
     tester = Wica.init(config, coalesce_window=0.0)
+    tester.set_persona_prompt(persona)
     world = tester.world
     for key in _MIRROR_KEYS:
         world.register(

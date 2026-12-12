@@ -81,8 +81,8 @@ WICA's own CI now runs ministral-14b with the tool call and gpt-oss-120b in both
 The mode is part of the application's wiring, not of the Agent's config, so it is not a field of `AgentConfig`. In a benchmark ([benchmarking.md](benchmarking.md)), give the matrix a row per mode and let your `Target` read it: any key a matrix entry does not define lands in `entry.extra`.
 
 ```json
-{"id": "ministral-14b", "tags": ["output-tag"], "output": "tag", "agent": {"provider": "mistral", "model": "ministral-14b-latest", "api_key_env": "WICA_MISTRAL_API_KEY", "system_prompt_file": "persona.md"}},
-{"id": "ministral-14b-tool", "tags": ["output-tool"], "output": "tool", "agent": {"provider": "mistral", "model": "ministral-14b-latest", "api_key_env": "WICA_MISTRAL_API_KEY", "system_prompt_file": "persona.md"}}
+{"id": "ministral-14b", "tags": ["output-tag"], "output": "tag", "agent": {"provider": "mistral", "model": "ministral-14b-latest", "api_key_env": "WICA_MISTRAL_API_KEY"}},
+{"id": "ministral-14b-tool", "tags": ["output-tool"], "output": "tool", "agent": {"provider": "mistral", "model": "ministral-14b-latest", "api_key_env": "WICA_MISTRAL_API_KEY"}}
 ```
 
 ```python

@@ -364,7 +364,6 @@ def test_transcript_of_a_spoken_reaction_then_a_declined_one():
             "agent": {
                 "provider": "fake",
                 "model": "scripted",
-                "system_prompt": "You are a test robot.",
                 "model_kwargs": {
                     "delay_s": 0,
                     "script": [

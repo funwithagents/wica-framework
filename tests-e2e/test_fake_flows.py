@@ -106,7 +106,6 @@ def test_scripted_flow_through_wica_init():
             "agent": {
                 "provider": "fake",
                 "model": "scripted",
-                "system_prompt": "You are a test double.",
                 "model_kwargs": {
                     "delay_s": 0,
                     "script": [
@@ -179,7 +178,6 @@ def test_scripted_flow_direct_construction(loop: asyncio.AbstractEventLoop):
     config = AgentConfig(
         provider="fake",
         model="scripted",
-        system_prompt="You are a test double.",
         model_kwargs={"script": [{"text": "<say>hello there</say>"}], "delay_s": 0},
     )
     voice = RecordingVoice()
@@ -213,7 +211,6 @@ def test_output_command_flow_through_the_setters():
             "agent": {
                 "provider": "fake",
                 "model": "scripted",
-                "system_prompt": "You are a test double.",
                 "model_kwargs": {
                     "delay_s": 0,
                     "script": [
@@ -273,7 +270,6 @@ def test_noop_flow_takes_no_action():
             "agent": {
                 "provider": "fake",
                 "model": "scripted",
-                "system_prompt": "You are a test double.",
                 "model_kwargs": {
                     "delay_s": 0,
                     "script": [{"text": "<noop/>"}],
@@ -320,7 +316,6 @@ def test_history_budget_flow_cuts_after_a_scripted_over_budget_report():
             "agent": {
                 "provider": "fake",
                 "model": "scripted",
-                "system_prompt": "You are a test double.",
                 "history_budget": 0.5,
                 "context_window": 1600,  # high 800, low 400
                 "model_kwargs": {

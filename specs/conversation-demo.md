@@ -41,8 +41,9 @@ concurrent or interruptible reasoning — that isn't in v1.
 ## The persona
 
 A friendly **social robot** that can talk, express an emotion, do a little dance, and keep track of
-people around it. Its persona and behaviour come from the Agent's configurable system prompt, so a
-deployment can change who the robot *is* without touching the demo.
+people around it. Its persona and behaviour come from a persona file the demo reads and sets on the agent
+(`set_persona_prompt`), so a deployment can change who the robot *is* without touching the demo's
+code: the bundled `prompts/wica.md`, or a `wica.md` next to the config.
 
 ## What the user sees
 
@@ -241,8 +242,7 @@ uv run --group demo python -m examples.conversation_demo.app [--folder DIR | --c
   port.
 - **The default config** is a committed file, `examples/conversation_demo/default_config.json`,
   loaded into `App(default_config=...)` (app-setup writes it into an empty folder at the first
-  launch): provider `anthropic`, model `claude-haiku-4-5`, `"system_prompt_file": "wica.md"`, and
-  no key nor `api_key_env` — the key is read from `ANTHROPIC_API_KEY`, the provider's default,
+  launch): provider `anthropic`, model `claude-haiku-4-5`, and no key nor `api_key_env` — the key is read from `ANTHROPIC_API_KEY`, the provider's default,
   from the shell or the folder's `.env`. The scripted fake stays an example config
   (`examples/configs/fake.json`), to paste in the Setup tab or run with `--config` for a key-less
   try.
@@ -267,11 +267,11 @@ Start, so from a file a hand edit runs at the next Stop and Start.
 - **The persona.** From the folder: when the folder has no `wica.md`, the bundled
   `examples/conversation_demo/prompts/wica.md` is copied there at launch; it is never
   overwritten, so the user edits the robot's persona in the folder. From a file (either way),
-  nothing is copied: the file names its own persona, relative to its directory (each example
-  config names the bundled one, `../conversation_demo/prompts/wica.md`). A relative path resolves
-  against the source's directory (`AppModel.path`: the folder, or the file's directory): the
-  session builds with it as `base_dir`, and app-setup passes the same directory to the setup
-  checks (`base_dir`, [setup.md](setup.md)), so Check and Start look at the same file. The app
+  nothing is copied: a `wica.md` next to the file is its persona, and with none the bundled one
+  is (the example configs have none next to them). A session reads it when it opens
+  (`read_persona(AppModel.path)`: the folder, or the file's directory) and sets it on the agent
+  (`build_system(config, persona)`); the config holds no persona ([config.md](config.md), "No
+  persona in the config"). The session builds with the same directory as `base_dir`. The app
   never changes its working directory.
 - **The config app** (`examples/config_app/`) is a few lines over the demo's own `App`
   (app-setup's `add_config_app_arguments`, `open_config_app` and `config_page`): `FILE` (which
@@ -289,7 +289,7 @@ Start, so from a file a hand edit runs at the next Stop and Start.
 - **A session with a lock.** A session is one `Wica` built from the saved config and running
   (`examples/conversation_demo/session.py`, `Conversation`). **Start** checks the saved config
   (`AppModel.blockers`: its problems, then every required item the machine is missing — the
-  extra, the key, the prompt file; WICA has no other kind) and does not start while there are
+  extra and the key; WICA has no other kind) and does not start while there are
   any (the status line shows them); otherwise it builds the session from `model.used_config(saved)["wica"]` with the
   source's directory as `base_dir`. A build that still fails is said on the page and leaves nothing running.
   **Stop** stops and closes the Wica. The config is
@@ -357,8 +357,8 @@ zone.
 ## Configuration
 
 - **The config is the app's**, edited in the Setup tab (or by hand in the folder's `config.json`)
-  and read at each Start: provider, model and persona all live there. The example configs in
-  `examples/configs/` — one per provider, the persona by a path relative to them — show the same
+  and read at each Start: provider and model live there, the persona beside it (above). The
+  example configs in `examples/configs/` — one per provider — show the same
   demo against each supported provider (see [config.md](config.md), "Providers"); each runs as it
   is with `--config`, and can be pasted into the Setup tab's raw view.
 - **The API key is referenced, not stored.** A config names no key: it is read from the
@@ -378,18 +378,18 @@ zone.
 
 `tests/test_conversation_demo.py` (fast tier, no page built): the committed default file is the
 app's default, a bare WICA document, and is written into an empty folder as it is; a save writes
-the document alone; the demo run from a file uses that file's config and persona (relative to
-it, nothing copied), starts its session at launch (not with `--no-start`) and never writes the
+the document alone; the demo run from a file uses that file's config and the `wica.md` next to it
+(nothing copied), starts its session at launch (not with `--no-start`) and never writes the
 file; the keys come from the `.env` next to the file; a missing file stops the launch and serves
 no page; every example config of `examples/configs/` runs as a `--config` file (its document
-checked, its persona found); the config app saves a bare document to its file, takes `--env`,
+checked); the config app saves a bare document to its file, takes `--env`,
 and refuses a missing file; the persona is copied into the folder once
 and never overwritten; with no key, the default config's Start lists the missing key and starts
 nothing; Start runs the saved config and locks it until Stop, which closes the Wica; the buttons'
 state per status (stopped, starting, running, stopping) and the status line's; a failed build is
 said, leaves the config unlocked, and stays said while the blockers change, until the next Start;
 a key saved in the store clears the key's blocker with no Start; a saved config naming a set
-variable clears it when forced (the save); a tick with no change checks nothing; a relative prompt file is read from the app's folder; the
+variable clears it when forced (the save); a tick with no change checks nothing; a session reads the persona in the app's folder, the bundled one when there is none; the
 command line's `--start` / `--no-start`, and `--folder` and `--config` one or the other. `tests-e2e/test_example_flow.py`: a session's wiring
 over the scripted fake, end to end.
 

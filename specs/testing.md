@@ -92,7 +92,7 @@ An e2e config is **not a bare `WicaConfig`**: it is a test config that holds one
 ```json
 {
   "output": "tool",
-  "agent": { "provider": "mistral", "model": "ministral-14b-latest", "api_key_env": "WICA_MISTRAL_API_KEY", "system_prompt": "…" }
+  "agent": { "provider": "mistral", "model": "ministral-14b-latest", "api_key_env": "WICA_MISTRAL_API_KEY" }
 }
 ```
 

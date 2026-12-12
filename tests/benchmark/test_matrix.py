@@ -13,11 +13,11 @@ from wica.benchmark import MatrixError, load_matrix, select_entries
 
 DOC: dict[str, Any] = {
     "_comment": "test matrix",
-    "agent_defaults": {"system_prompt_file": "prompts/persona.md"},
+    "agent_defaults": {"history_reactions": 20},
     "entries": [
         {
             "id": "fake",
-            "agent": {"provider": "fake", "model": "scripted", "system_prompt": "hi"},
+            "agent": {"provider": "fake", "model": "scripted", "history_reactions": 5},
             "enabled": False,
             "tags": ["fixture"],
         },
@@ -58,15 +58,14 @@ def test_entries_load_with_defaults_merged_and_extra_keys_kept(tmp_path: Path):
     assert matrix.ids == ["fake", "openai/gpt-4o", "openai/gpt-4o-mini"]
     gpt = matrix.entry("openai/gpt-4o")
     assert gpt.agent == {
-        "system_prompt_file": "prompts/persona.md",  # the default, as written
+        "history_reactions": 20,  # the default
         "provider": "openai",
         "model": "gpt-4o",
         "api_key_env": "T_OPENAI",
     }
-    assert gpt.base_dir == tmp_path  # a relative prompt path resolves from here
-    # The fixture's inline prompt replaces the defaulted prompt file: the pair is either-or.
-    assert "system_prompt_file" not in matrix.entry("fake").agent
-    assert matrix.entry("fake").agent["system_prompt"] == "hi"
+    assert gpt.base_dir == tmp_path  # a relative path resolves from here
+    # An entry's own value wins over the default.
+    assert matrix.entry("fake").agent["history_reactions"] == 5
     assert gpt.tags == ("api", "default") and gpt.enabled and gpt.notes == "the default"
     assert gpt.extra == {"body": "reachy"}  # an application's own key
     assert not matrix.entry("fake").enabled

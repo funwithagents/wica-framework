@@ -62,7 +62,6 @@ def fake_config(script: list[dict[str, Any]]) -> WicaConfig:
             "agent": {
                 "provider": "fake",
                 "model": "scripted",
-                "system_prompt": "You are a test robot.",
                 "model_kwargs": {
                     "delay_s": 0,
                     "script": script,

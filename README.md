@@ -87,7 +87,7 @@ Selecting a provider whose extra is not installed fails at `Wica.init` with an `
 
 ## Quick start
 
-Everything goes through one object, `Wica`. You build it from a config, set the output Command, register the World entries and Commands, start it, and feed it perceptions; it runs on its own thread and what the model says reaches your output Command:
+Everything goes through one object, `Wica`. You build it from a config, give it its persona, set the output Command, register the World entries and Commands, start it, and feed it perceptions; it runs on its own thread and what the model says reaches your output Command:
 
 ```python
 import threading
@@ -98,7 +98,6 @@ config = WicaConfig(
     agent=AgentConfig(
         provider="anthropic",
         model="claude-haiku-4-5",
-        system_prompt="You are a friendly social robot.",
     )
 )
 replied = threading.Event()
@@ -111,6 +110,7 @@ async def say(text: str) -> None:
 
 
 wica = Wica.init(config)  # owns the event loop, the World and the Agent
+wica.set_persona_prompt("You are a friendly social robot.")  # who the agent is: yours, not config
 wica.set_output_command(say)  # the model speaks by writing <say>…</say> in its text
 wica.world.register(
     "speech_input",

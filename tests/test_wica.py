@@ -47,7 +47,6 @@ def fake_config(
         agent=AgentConfig(
             provider="fake",
             model="test",
-            system_prompt="You are terse.",
             model_kwargs={"script": script or [{"text": "ok"}], "delay_s": delay_s},
         ),
     )
@@ -265,6 +264,9 @@ def test_command_removal_and_prompt_sections_reach_the_agent(wica_factory):
     wica.register_command(wave)
     wica.unregister_command("wave")
     assert "wave" not in wica.agent.commands
+    wica.set_persona_prompt("You are terse.")
+    assert wica.persona_prompt == "You are terse."
+    assert wica.agent.system_prompt.startswith("You are terse.")
     wica.add_prompt_section("hands", "## Hands")
     assert dict(wica.prompt_sections) == {"hands": "## Hands"}
     assert "## Hands" in wica.agent.system_prompt
@@ -742,7 +744,6 @@ def compatible_config(server: ChatCompletionsServer, **agent: Any) -> WicaConfig
             provider="openai-chat-completions-compatible",
             model="qwen2.5-7b-instruct",
             base_url="http://127.0.0.1:8080/v1",
-            system_prompt="You are terse.",
             model_kwargs={
                 "http_async_client": httpx.AsyncClient(
                     transport=httpx.MockTransport(server.handler)
