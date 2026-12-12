@@ -175,6 +175,10 @@ def real_chat_model(config_path: Path) -> BaseChatModel:
         missing_key(exc)
 
 
+# The live set's persona, the same for every provider config (the configs hold none).
+E2E_PERSONA = "You are a terse test assistant. Use tools when appropriate."
+
+
 def real_wica(
     config_path: Path,
     *,
@@ -187,22 +191,23 @@ def real_wica(
     system the way production does, exercising the real per-provider construction (including
     `huggingface-hub`'s dedicated non-`init_chat_model` path). Extra kwargs (`coalesce_window`,
     `loop`) go to `Wica.init`; the output Command is wired by the caller afterwards
-    (`wica.set_output_command(...)`). `system_prompt` overrides the
-    committed persona when a test needs a specific one (replacing the committed persona; the file
-    field is cleared so the exactly-one invariant holds); `agent_overrides` replaces other
-    `AgentConfig` fields (e.g. `history_reactions`). Skips when the config's api_key_env is unset
+    (`wica.set_output_command(...)`). The persona is set after `init`: the live set's shared one
+    (`E2E_PERSONA`), or `system_prompt` when a test needs a specific one; `agent_overrides`
+    replaces `AgentConfig` fields (e.g. `history_reactions`). Skips when the config's api_key_env is unset
     (fails under `FAIL_ON_MISSING`) — the key resolves at build inside `Wica.init`, so
     `MissingSecretError -> pytest.skip` lives here — and when the provider rate-limits the key
     (`skip_if_rate_limited`)."""
     config = load_e2e_config(config_path).wica
     overrides = dict(agent_overrides or {})
-    if system_prompt is not None:
-        overrides.update(system_prompt=system_prompt, system_prompt_file=None)
     if overrides:
         config = WicaConfig(agent=dataclasses.replace(config.agent, **overrides))
     try:
         skip_if_rate_limited(config_path)
-        return Wica.init(config, **kwargs)
+        wica = Wica.init(config, **kwargs)
+        wica.set_persona_prompt(
+            system_prompt if system_prompt is not None else E2E_PERSONA
+        )
+        return wica
     except MissingSecretError as exc:
         missing_key(exc)
 

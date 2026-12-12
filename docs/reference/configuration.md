@@ -1,13 +1,12 @@
 # Configuration
 
-`Wica.init()` consumes a `WicaConfig`, whatever its values' origin. Construct the dataclasses directly when Python owns the settings, or parse the same shape from a dictionary, a JSON string or a JSON file. The dictionary and JSON shape is one `agent` block:
+`Wica.init()` consumes a `WicaConfig`, whatever its values' origin. Construct the dataclasses directly when Python owns the settings, or parse the same shape from a dictionary, a JSON string or a JSON file. The dictionary and JSON shape is one `agent` block. It says how the model runs; who the agent is, its persona, is the application's and is not configuration ([No persona](#no-persona)):
 
 ```json
 {
   "agent": {
     "provider": "anthropic",
     "model": "claude-haiku-4-5",
-    "system_prompt_file": "prompts/robot.md",
     "model_kwargs": { "temperature": 0.7 }
   }
 }
@@ -15,7 +14,7 @@
 
 One example config per provider is in [examples/configs/](../../examples/configs/). An application that sets the agent up for its users (a form, a setup page) reads the same fields as data through `wica.setup` ([Setting up from an application](#setting-up-from-an-application)).
 
-On this page: [The loaders](#the-loaders) · [The `agent` block](#the-agent-block) · [API key](#api-key) · [System prompt](#system-prompt) · [History bounds](#history-bounds) · [Providers](#providers) · [Local and self-hosted models](#local-and-self-hosted-models) · [What is not configuration](#what-is-not-configuration).
+On this page: [The loaders](#the-loaders) · [The `agent` block](#the-agent-block) · [API key](#api-key) · [No persona](#no-persona) · [History bounds](#history-bounds) · [Providers](#providers) · [Local and self-hosted models](#local-and-self-hosted-models) · [What is not configuration](#what-is-not-configuration).
 
 ## The loaders
 
@@ -24,14 +23,14 @@ On this page: [The loaders](#the-loaders) · [The `agent` block](#the-agent-bloc
 | Values owned by Python code | `WicaConfig(agent=AgentConfig(...))` | Static type checking; validated on construction like the loaders (types, bounds, invariants) |
 | A dictionary, including one cut from a larger application config | `WicaConfig.from_dict(data, base_dir=None)` | Pass the WICA-shaped subsection, not the application's other keys |
 | A JSON string | `WicaConfig.from_json(text, base_dir=None)` | Same as `from_dict` |
-| A dedicated JSON file | `WicaConfig.from_json_file(path)` | A relative `system_prompt_file` is located relative to the file's directory, so a config-plus-prompts folder stays relocatable |
+| A dedicated JSON file | `WicaConfig.from_json_file(path)` | Same as `from_json`, its `base_dir` the file's directory |
 
 ```python
 from wica import AgentConfig, WicaConfig
 
 # Values owned by this Python code.
 config = WicaConfig(
-    agent=AgentConfig(provider="openai", model="gpt-4o", system_prompt="Be concise.")
+    agent=AgentConfig(provider="openai", model="gpt-4o")
 )
 
 # A validated block embedded in a larger application config.
@@ -41,11 +40,11 @@ config = WicaConfig.from_dict(app_settings["wica"], base_dir=app_settings_path.p
 config = WicaConfig.from_json_file("agent.config.json")
 ```
 
-**The loaders are strict.** A missing required key, an unknown key (a typo included), an invalid field combination or a wrong type raises `ConfigError`. **`base_dir`** is only there to give a relative `system_prompt_file` a stable origin: without it, `from_dict` and `from_json` keep a relative path as written, and it is read relative to the process working directory when the Agent is built.
+**The loaders are strict.** A missing required key, an unknown key (a typo included), an invalid field combination or a wrong type raises `ConfigError`. **`base_dir`** gives a relative path a stable origin; no field holds one today, and the parameter is kept for the loaders' callers.
 
-**The dataclasses are frozen** and validated in `__post_init__` by the same rules as the loaders (field types and bounds, exactly one of `system_prompt`/`system_prompt_file`, `base_url` with its provider only), so direct construction fails with the same `ConfigError` the loaders raise. Derive a variant with `dataclasses.replace(...)` rather than assigning.
+**The dataclasses are frozen** and validated in `__post_init__` by the same rules as the loaders (field types and bounds, `base_url` with its provider only), so direct construction fails with the same `ConfigError` the loaders raise. Derive a variant with `dataclasses.replace(...)` rather than assigning.
 
-**Creating a config has no side effects.** No loader reads the key variable or the prompt file; both are resolved when `Wica.init()` builds the Agent. That is where a key variable with no key under it raises `MissingSecretError`, an unreadable prompt file raises `ConfigError`, a provider whose extra is not installed raises `ImportError`, and a `history_budget` with no known context window raises `ConfigError`. A caller that wants to degrade on any of these wraps `Wica.init()`, not config creation.
+**Creating a config has no side effects.** No loader reads the key variable; it is resolved when `Wica.init()` builds the Agent. That is where a key variable with no key under it raises `MissingSecretError`, a provider whose extra is not installed raises `ImportError`, and a `history_budget` with no known context window raises `ConfigError`. A caller that wants to degrade on any of these wraps `Wica.init()`, not config creation.
 
 ## The `agent` block
 
@@ -54,7 +53,6 @@ config = WicaConfig.from_json_file("agent.config.json")
 | `agent.provider` | yes | One of the [providers](#providers) below, or any other value LangChain's `init_chat_model` accepts as a provider |
 | `agent.model` | yes | The model id, or the Hub `repo_id` for `huggingface-hub`; for `openai-chat-completions-compatible`, the name the server expects (any label for `llama-server`, the repo id for `mlx_lm.server`, the model tag for Ollama); a free label for `fake` |
 | `agent.base_url` | with `openai-chat-completions-compatible` only | The server's address, `/v1` included: `http://127.0.0.1:8080/v1`. Required with that provider and rejected with any other, so a typo'd provider cannot send your requests to a vendor instead. See [Local and self-hosted models](#local-and-self-hosted-models) |
-| `agent.system_prompt` / `agent.system_prompt_file` | exactly one | The persona, inline or in a file; see [System prompt](#system-prompt) |
 | `agent.api_key_env` | no | The name of the environment variable holding the key, read at Agent build. Default: the provider's usual variable. A key itself (`api_key`) is refused. See [API key](#api-key) |
 | `agent.model_kwargs` | no | Forwarded to the provider's model constructor as given: `temperature`, Gemini's `thinking_level`, an output cap (`max_tokens`), the `fake` provider's `script`. Default empty |
 | `agent.hf_provider` | no | `huggingface-hub` only: the Hub backend that serves the model (`auto`, `fireworks-ai`, …). Default `auto` |
@@ -88,9 +86,11 @@ Name another variable to keep several keys apart (the repo's own test configs re
 
 `Wica.init` raises `MissingSecretError` (a `ConfigError`) when no key is found under the variable; it carries `.variable`. `api_key` in a config is refused at load: move the key to an environment variable and name it in `api_key_env`. `MissingEnvError`, the error's former name, still works and is deprecated.
 
-## System prompt
+## No persona
 
-Exactly one of `system_prompt` (inline) or `system_prompt_file` (a path, read when the Agent is built; relative handling per loader as above). This is the **persona**, kept verbatim. WICA appends a short **runtime primer** after it: how to read the observations (the user messages are the current World, not a chat transcript), that Commands run asynchronously and all the calls of one response run at once, that a bounded history holds only the latest reactions (only when a bound is set), how to speak (the output Command's tag, its description and its attributes, when one is set; otherwise that nobody reads the model's text), that `<noop/>` may be written to not react, and how to continue after speaking (the `<next>` note, with an output Command and `max_next_steps` other than `0`). With the output Command bound as a tool (`as_tool=True`), the primer teaches calling it and the `noop` tool instead, and no tag or note. The primer is recomposed only when the output Command is set or cleared, so in the intended flow (wire, then `start()`) the system message is fixed before the first step and stays in the model's cached prefix. It cannot be turned off in v1 ([specs/agent.md](../../specs/agent.md), "System prompt composition").
+The persona, who the agent is, is not in the config: it is the application's, which reads it where it keeps it (a file, its own settings, a database) and sets it with `wica.set_persona_prompt(text)`, the same way it sets the output Command and the prompt sections ([api.md](api.md#the-wica-surface)). A config holding `system_prompt` or `system_prompt_file` is refused at load with a message saying so. An application whose own config names a persona file checks that file itself.
+
+The persona is kept verbatim. The application's prompt sections follow it, then WICA appends a short **runtime primer**: how to read the observations (the user messages are the current World, not a chat transcript), that Commands run asynchronously and all the calls of one response run at once, that a bounded history holds only the latest reactions (only when a bound is set), how to speak (the output Command's tag, its description and its attributes, when one is set; otherwise that nobody reads the model's text), that `<noop/>` may be written to not react, and how to continue after speaking (the `<next>` note, with an output Command and `max_next_steps` other than `0`). With the output Command bound as a tool (`as_tool=True`), the primer teaches calling it and the `noop` tool instead, and no tag or note. The prompt is recomposed only when the persona, a section or the output Command changes, so in the intended flow (wire, then `start()`) the system message is fixed before the first step and stays in the model's cached prefix. The primer cannot be turned off in v1 ([specs/agent.md](../../specs/agent.md), "System prompt composition").
 
 ## History bounds
 
@@ -129,7 +129,6 @@ WICA runs no model itself. Any server that implements OpenAI's Chat Completions 
     "provider": "openai-chat-completions-compatible",
     "model": "local",
     "base_url": "http://127.0.0.1:8080/v1",
-    "system_prompt": "You are a friendly social robot.",
     "context_window": 8192,
     "model_timeout": 30,
     "model_kwargs": { "max_tokens": 512 }
@@ -148,9 +147,11 @@ Which servers were tried, which model sizes work and how cancellation behaves: [
 
 ## Setting up from an application
 
-`wica.setup` describes this configuration as data for an application that sets the agent up for its users, following the module contract of the `app-setup` project: `config_schema()` (a JSON Schema of the WICA block, a form drawn from it), `required_extras(config)` (`["wica[anthropic]"]`), `check_config(config)` (every problem, each with its JSON Pointer, in the loader's words), `check_setup(config)` (on this machine: the provider's extra, its key variable, the prompt file), and `probe(config)` (one free, authenticated call to the provider: the key is accepted and the model exists; no chat request). Nothing in it is needed to run WICA. See [specs/setup.md](../../specs/setup.md).
+`wica.setup` describes this configuration as data for an application that sets the agent up for its users, following the module contract of the `app-setup` project: `config_schema()` (a JSON Schema of the WICA block, a form drawn from it), `required_extras(config)` (`["wica[anthropic]"]`), `check_config(config)` (every problem, each with its JSON Pointer, in the loader's words), `check_setup(config)` (on this machine: the provider's extra and its key variable), and `probe(config)` (one free, authenticated call to the provider: the key is accepted and the model exists; no chat request). Nothing in it is needed to run WICA. See [specs/setup.md](../../specs/setup.md).
 
 ## What is not configuration
+
+**The persona.** It is the application's ([No persona](#no-persona)).
 
 **Logging.** WICA is a library: it emits records under the `wica.*` loggers and installs only a `NullHandler`. Configure logging in your application (`logging.basicConfig(...)`, `logging.getLogger("wica").setLevel(logging.DEBUG)` for a full World and Agent lifecycle trace).
 

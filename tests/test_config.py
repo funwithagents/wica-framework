@@ -14,7 +14,6 @@ from wica.config import (
     MissingSecretError,
     WicaConfig,
     resolve_api_key,
-    resolve_system_prompt,
 )
 
 
@@ -22,7 +21,6 @@ def _agent_dict(**overrides: Any) -> dict[str, Any]:
     data = {
         "provider": "anthropic",
         "model": "claude-sonnet-5",
-        "system_prompt": "You are a test assistant.",
     }
     data.update(overrides)
     return data
@@ -39,86 +37,20 @@ def test_wica_config_from_dict_happy_path():
     cfg = WicaConfig.from_dict(_wica_dict(model_kwargs={"temperature": 0.5}))
     assert cfg.agent.provider == "anthropic"
     assert cfg.agent.model == "claude-sonnet-5"
-    assert cfg.agent.system_prompt == "You are a test assistant."
-    # Unresolved indirection fields default to None on a plain inline+keyless config.
-    assert cfg.agent.system_prompt_file is None
+    # The key variable is a reference, kept unresolved (None: the provider's default).
     assert cfg.agent.api_key_env is None
     assert cfg.agent.model_kwargs == {"temperature": 0.5}
 
 
-# --- config mirrors the JSON: fields stored verbatim, not resolved at load ------------
+# --- no persona in the config: the application sets it on the Agent ---------------------
 
 
-def test_agent_config_from_dict_stores_system_prompt_file_verbatim():
-    data = _agent_dict()
-    del data["system_prompt"]
-    data["system_prompt_file"] = "persona.md"
-    cfg = AgentConfig.from_dict(data)
-    # from_dict has no config directory to locate against, so it stores the path as given (no
-    # rejection — the old from_dict-rejects-system_prompt_file carve-out is gone).
-    assert cfg.system_prompt is None
-    assert cfg.system_prompt_file == "persona.md"
-
-
-def test_from_dict_locates_system_prompt_file_against_base_dir(tmp_path: Path):
-    # A relative system_prompt_file + base_dir absolutizes against that dir — the same locate
-    # from_json_file does against the config file's directory (no read).
-    data = _agent_dict()
-    del data["system_prompt"]
-    data["system_prompt_file"] = "prompts/persona.md"
-
-    cfg = AgentConfig.from_dict(data, base_dir=tmp_path)
-
-    assert cfg.system_prompt is None
-    assert cfg.system_prompt_file == str(
-        (tmp_path / "prompts" / "persona.md").resolve()
-    )
-
-
-def test_from_dict_base_dir_matches_from_json_file_location(tmp_path: Path):
-    # from_dict(..., base_dir=<config dir>) yields the same located path as from_json_file for a
-    # config file in that dir — the app hands a section-dict + os.path.dirname(path) and gets parity.
-    config_dir = tmp_path / "deploy"
-    config_dir.mkdir()
-
-    agent = _agent_dict()
-    del agent["system_prompt"]
-    agent["system_prompt_file"] = "prompts/wica.md"
-
-    config_path = config_dir / "agent.config.json"
-    config_path.write_text(json.dumps({"agent": agent}))
-
-    from_json_file_cfg = WicaConfig.from_json_file(config_path)
-    from_dict_cfg = WicaConfig.from_dict(
-        {"agent": dict(agent)}, base_dir=str(config_dir)
-    )
-
-    assert (
-        from_dict_cfg.agent.system_prompt_file
-        == from_json_file_cfg.agent.system_prompt_file
-        == str((config_dir / "prompts" / "wica.md").resolve())
-    )
-
-
-def test_from_dict_without_base_dir_stores_relative_verbatim():
-    # Regression guard on the unchanged default: no base_dir keeps the relative path as given.
-    data = _agent_dict()
-    del data["system_prompt"]
-    data["system_prompt_file"] = "prompts/persona.md"
-
-    assert AgentConfig.from_dict(data).system_prompt_file == "prompts/persona.md"
-
-
-def test_from_dict_base_dir_ignored_for_absolute_system_prompt_file(tmp_path: Path):
-    # An absolute path is stored as-is; base_dir is ignored (matches from_json_file).
-    absolute = str((tmp_path / "elsewhere" / "persona.md").resolve())
-    data = _agent_dict()
-    del data["system_prompt"]
-    data["system_prompt_file"] = absolute
-
-    cfg = AgentConfig.from_dict(data, base_dir=tmp_path / "deploy")
-
-    assert cfg.system_prompt_file == absolute
+@pytest.mark.parametrize("key", ["system_prompt", "system_prompt_file"])
+def test_a_persona_in_the_config_is_refused_with_where_it_went(key: str):
+    with pytest.raises(
+        ConfigError, match=rf"does not take '{key}'.*set_persona_prompt"
+    ):
+        WicaConfig.from_dict(_wica_dict(**{key: "You are Wica."}))
 
 
 def test_agent_config_from_dict_stores_api_key_env_verbatim():
@@ -127,61 +59,15 @@ def test_agent_config_from_dict_stores_api_key_env_verbatim():
     assert cfg.api_key_env == "WICA_SOME_KEY"
 
 
-# --- from_json: inline vs. located (but unread) system_prompt_file ---------------------
+# --- from_json: parse a JSON string or a file ------------------------------------------
 
 
-def test_from_json_inline_system_prompt(tmp_path: Path):
+def test_from_json_file_reads_the_file(tmp_path: Path):
     config_path = tmp_path / "agent.config.json"
     config_path.write_text(json.dumps(_wica_dict()))
 
     cfg = WicaConfig.from_json_file(config_path)
-    assert cfg.agent.system_prompt == "You are a test assistant."
-    assert cfg.agent.system_prompt_file is None
-
-
-def test_from_json_locates_system_prompt_file_relative_to_config_but_defers_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    (tmp_path / "prompts").mkdir()
-    (tmp_path / "prompts" / "persona.md").write_text("You are Wica, a friendly robot.")
-
-    config_path = tmp_path / "agent.config.json"
-    data = _wica_dict()
-    del data["agent"]["system_prompt"]
-    data["agent"]["system_prompt_file"] = "prompts/persona.md"
-    config_path.write_text(json.dumps(data))
-
-    # Run from a different CWD to prove the located path is config-file-relative, not CWD-relative.
-    other_dir = tmp_path / "elsewhere"
-    other_dir.mkdir()
-    monkeypatch.chdir(other_dir)
-
-    cfg = WicaConfig.from_json_file(config_path)
-    # Located (absolutized against the config dir), inline slot stays empty, file not read yet.
-    assert cfg.agent.system_prompt is None
-    assert cfg.agent.system_prompt_file == str(
-        (tmp_path / "prompts" / "persona.md").resolve()
-    )
-    # The read is deferred to build:
-    assert resolve_system_prompt(cfg.agent) == "You are Wica, a friendly robot."
-
-
-def test_from_json_does_not_read_system_prompt_file_at_load(tmp_path: Path):
-    config_path = tmp_path / "agent.config.json"
-    data = _wica_dict()
-    del data["agent"]["system_prompt"]
-    data["agent"]["system_prompt_file"] = "does-not-exist.md"
-    config_path.write_text(json.dumps(data))
-
-    # Loads fine — locating is not reading, so a missing file is not an error until build.
-    cfg = WicaConfig.from_json_file(config_path)
-    assert Path(cfg.agent.system_prompt_file or "").is_absolute()
-    # ...and the error surfaces at resolution (build), naming the path.
-    with pytest.raises(ConfigError, match="does-not-exist.md"):
-        resolve_system_prompt(cfg.agent)
-
-
-# --- from_json: parse a JSON string (base_dir optional, like from_dict) ---------------
+    assert cfg.agent.model == "claude-sonnet-5"
 
 
 def test_from_json_parses_string():
@@ -190,23 +76,7 @@ def test_from_json_parses_string():
     )
     assert cfg.agent.provider == "anthropic"
     assert cfg.agent.model == "claude-sonnet-5"
-    assert cfg.agent.system_prompt == "You are a test assistant."
     assert cfg.agent.model_kwargs == {"temperature": 0.5}
-
-
-def test_from_json_string_locates_system_prompt_file_against_base_dir(tmp_path: Path):
-    # A JSON string has no location of its own, so from_json takes the same optional base_dir as
-    # from_dict and locates a relative system_prompt_file against it (parity with from_dict).
-    data = _wica_dict()
-    del data["agent"]["system_prompt"]
-    data["agent"]["system_prompt_file"] = "prompts/persona.md"
-
-    cfg = WicaConfig.from_json(json.dumps(data), base_dir=tmp_path)
-
-    assert cfg.agent.system_prompt is None
-    assert cfg.agent.system_prompt_file == str(
-        (tmp_path / "prompts" / "persona.md").resolve()
-    )
 
 
 def test_from_json_invalid_json_raises_config_error():
@@ -217,43 +87,6 @@ def test_from_json_invalid_json_raises_config_error():
 def test_from_json_non_object_raises_config_error():
     with pytest.raises(ConfigError, match="JSON object"):
         WicaConfig.from_json("[1, 2, 3]")
-
-
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda d: d["agent"].__setitem__("system_prompt_file", "x.md"),  # both
-        lambda d: d["agent"].pop("system_prompt"),  # neither
-    ],
-)
-def test_exactly_one_system_prompt_field_enforced_at_load(mutate: Any):
-    data = _wica_dict()
-    mutate(data)
-    with pytest.raises(ConfigError):
-        WicaConfig.from_dict(data)
-
-
-# --- resolve_system_prompt (build-time read) ------------------------------------------
-
-
-def test_resolve_system_prompt_returns_inline():
-    cfg = AgentConfig.from_dict(_agent_dict())
-    assert resolve_system_prompt(cfg) == "You are a test assistant."
-
-
-def test_resolve_system_prompt_reads_file(tmp_path: Path):
-    prompt = tmp_path / "persona.md"
-    prompt.write_text("You are Wica.")
-    cfg = AgentConfig(provider="anthropic", model="m", system_prompt_file=str(prompt))
-    assert resolve_system_prompt(cfg) == "You are Wica."
-
-
-def test_resolve_system_prompt_missing_file_raises(tmp_path: Path):
-    cfg = AgentConfig(
-        provider="anthropic", model="m", system_prompt_file=str(tmp_path / "nope.md")
-    )
-    with pytest.raises(ConfigError, match="nope.md"):
-        resolve_system_prompt(cfg)
 
 
 # --- api key: a variable named at load, resolved at build ----------------------------
@@ -395,7 +228,7 @@ def test_missing_agent_block_raises():
         WicaConfig.from_dict({})
 
 
-# --- Resolution happens at build (build_chat_model / resolve_system_prompt) -------------
+# --- Resolution happens at build (build_chat_model) -------------------------------------
 
 
 def test_build_chat_model_forwards_api_key_when_set(monkeypatch: pytest.MonkeyPatch):
@@ -411,9 +244,7 @@ def test_build_chat_model_forwards_api_key_when_set(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(agent_module, "init_chat_model", fake_init_chat_model)
 
-    config = AgentConfig(
-        provider="anthropic", model="claude-sonnet-5", system_prompt="hi"
-    )
+    config = AgentConfig(provider="anthropic", model="claude-sonnet-5")
     agent_module.build_chat_model(config, secrets={"ANTHROPIC_API_KEY": "sk-abc"})
 
     assert captured["kwargs"]["api_key"] == "sk-abc"
@@ -432,7 +263,7 @@ def test_build_chat_model_omits_api_key_only_for_an_unknown_provider_naming_none
 
     monkeypatch.setattr(agent_module, "init_chat_model", fake_init_chat_model)
 
-    config = AgentConfig(provider="ollama", model="llama3", system_prompt="hi")
+    config = AgentConfig(provider="ollama", model="llama3")
     agent_module.build_chat_model(config)
 
     assert "api_key" not in captured["kwargs"]
@@ -452,19 +283,9 @@ def test_build_chat_model_names_the_extra_of_a_provider_not_installed(
 
     monkeypatch.setattr(builtins, "__import__", blocked)
     monkeypatch.delitem(__import__("sys").modules, "langchain_mistralai", raising=False)
-    config = AgentConfig(provider="mistral", model="m", system_prompt="hi")
+    config = AgentConfig(provider="mistral", model="m")
     with pytest.raises(ImportError, match=r"wica\[mistral\]"):
         agent_module.build_chat_model(config, secrets={"MISTRAL_API_KEY": "k"})
-
-
-def test_resolve_system_prompt_reads_file_at_build(tmp_path: Path):
-    prompt = tmp_path / "persona.md"
-    prompt.write_text("Persona from a file.")
-
-    config = AgentConfig(
-        provider="anthropic", model="m", system_prompt_file=str(prompt)
-    )
-    assert resolve_system_prompt(config) == "Persona from a file."
 
 
 def test_build_chat_model_raises_missing_env_at_build(monkeypatch: pytest.MonkeyPatch):
@@ -561,9 +382,7 @@ def test_history_reactions_rejects_non_positive_integers(value: Any):
     with pytest.raises(ConfigError, match="history_reactions"):
         AgentConfig.from_dict(_agent_dict(history_reactions=value))
     with pytest.raises(ConfigError, match="history_reactions"):
-        AgentConfig(
-            provider="fake", model="x", system_prompt="p", history_reactions=value
-        )
+        AgentConfig(provider="fake", model="x", history_reactions=value)
 
 
 # --- history_budget / context_window fields -----------------------------------------------
@@ -593,7 +412,7 @@ def test_history_budget_rejects_values_outside_zero_one(value: Any):
     with pytest.raises(ConfigError, match="history_budget"):
         AgentConfig.from_dict(_agent_dict(history_budget=value))
     with pytest.raises(ConfigError, match="history_budget"):
-        AgentConfig(provider="fake", model="x", system_prompt="p", history_budget=value)
+        AgentConfig(provider="fake", model="x", history_budget=value)
 
 
 @pytest.mark.parametrize("value", [0, -1, "4096", True, 2.5])
@@ -601,7 +420,7 @@ def test_context_window_rejects_non_positive_integers(value: Any):
     with pytest.raises(ConfigError, match="context_window"):
         AgentConfig.from_dict(_agent_dict(context_window=value))
     with pytest.raises(ConfigError, match="context_window"):
-        AgentConfig(provider="fake", model="x", system_prompt="p", context_window=value)
+        AgentConfig(provider="fake", model="x", context_window=value)
 
 
 # --- model_timeout field ------------------------------------------------------------------
@@ -609,9 +428,7 @@ def test_context_window_rejects_non_positive_integers(value: Any):
 
 def test_model_timeout_defaults_to_ten_seconds():
     assert AgentConfig.from_dict(_agent_dict()).model_timeout == 10.0
-    assert (
-        AgentConfig(provider="fake", model="x", system_prompt="p").model_timeout == 10.0
-    )
+    assert AgentConfig(provider="fake", model="x").model_timeout == 10.0
 
 
 def test_model_timeout_parsed_and_null_removes_it():
@@ -626,7 +443,7 @@ def test_model_timeout_rejects_non_positive_numbers(value: Any):
     with pytest.raises(ConfigError, match="model_timeout"):
         AgentConfig.from_dict(_agent_dict(model_timeout=value))
     with pytest.raises(ConfigError, match="model_timeout"):
-        AgentConfig(provider="fake", model="x", system_prompt="p", model_timeout=value)
+        AgentConfig(provider="fake", model="x", model_timeout=value)
 
 
 # --- max_retries field --------------------------------------------------------------------
@@ -634,7 +451,7 @@ def test_model_timeout_rejects_non_positive_numbers(value: Any):
 
 def test_max_retries_defaults_to_one():
     assert AgentConfig.from_dict(_agent_dict()).max_retries == 1
-    assert AgentConfig(provider="fake", model="x", system_prompt="p").max_retries == 1
+    assert AgentConfig(provider="fake", model="x").max_retries == 1
 
 
 def test_max_retries_parsed_and_zero_accepted():
@@ -648,7 +465,7 @@ def test_max_retries_rejects_anything_but_a_non_negative_integer(value: Any):
     with pytest.raises(ConfigError, match="max_retries"):
         AgentConfig.from_dict(_agent_dict(max_retries=value))
     with pytest.raises(ConfigError, match="max_retries"):
-        AgentConfig(provider="fake", model="x", system_prompt="p", max_retries=value)
+        AgentConfig(provider="fake", model="x", max_retries=value)
 
 
 # --- max_next_steps field -----------------------------------------------------------------
@@ -656,9 +473,7 @@ def test_max_retries_rejects_anything_but_a_non_negative_integer(value: Any):
 
 def test_max_next_steps_defaults_to_one():
     assert AgentConfig.from_dict(_agent_dict()).max_next_steps == 1
-    assert (
-        AgentConfig(provider="fake", model="x", system_prompt="p").max_next_steps == 1
-    )
+    assert AgentConfig(provider="fake", model="x").max_next_steps == 1
 
 
 def test_max_next_steps_parsed_zero_turns_it_off_and_null_removes_the_cap():
@@ -677,7 +492,7 @@ def test_max_next_steps_rejects_anything_but_a_non_negative_integer_or_null(
     with pytest.raises(ConfigError, match="max_next_steps"):
         AgentConfig.from_dict(_agent_dict(max_next_steps=value))
     with pytest.raises(ConfigError, match="max_next_steps"):
-        AgentConfig(provider="fake", model="x", system_prompt="p", max_next_steps=value)
+        AgentConfig(provider="fake", model="x", max_next_steps=value)
 
 
 def test_force_tool_call_is_no_longer_a_config_key():
@@ -706,7 +521,7 @@ def test_build_chat_model_openai_routes_through_init_chat_model(
 
     monkeypatch.setattr(agent_module, "init_chat_model", fake_init_chat_model)
 
-    config = AgentConfig(provider="openai", model="gpt-4o", system_prompt="hi")
+    config = AgentConfig(provider="openai", model="gpt-4o")
     agent_module.build_chat_model(config, secrets={"OPENAI_API_KEY": "sk-x"})
 
     assert captured["model"] == "gpt-4o"
@@ -747,7 +562,6 @@ def test_build_chat_model_gemini_is_a_pass_through():
     config = AgentConfig(
         provider="gemini",
         model="gemini-3.8-flash",
-        system_prompt="hi",
         model_kwargs={"thinking_level": "low"},
     )
     model = agent_module.build_chat_model(
@@ -771,7 +585,6 @@ def test_build_chat_model_mistral_is_a_pass_through():
     config = AgentConfig(
         provider="mistral",
         model="mistral-small-latest",
-        system_prompt="hi",
         model_kwargs={"temperature": 0.2},
     )
     model = agent_module.build_chat_model(
@@ -817,7 +630,6 @@ def test_build_chat_model_huggingface_hub_branch(monkeypatch: pytest.MonkeyPatch
     config = AgentConfig(
         provider="huggingface-hub",
         model="meta-llama/Llama-3.3-70B-Instruct",
-        system_prompt="hi",
         hf_provider="fireworks-ai",
         model_kwargs={"temperature": 0.3},
     )
@@ -856,9 +668,7 @@ def test_build_chat_model_huggingface_hub_passes_the_token_from_its_default_vari
     monkeypatch.setattr(langchain_huggingface, "ChatHuggingFace", FakeChat)
     monkeypatch.setenv("HF_TOKEN", "hf-from-env")
 
-    config = AgentConfig(
-        provider="huggingface-hub", model="meta-llama/x", system_prompt="hi"
-    )
+    config = AgentConfig(provider="huggingface-hub", model="meta-llama/x")
     agent_module.build_chat_model(config)
 
     assert captured["endpoint"]["huggingfacehub_api_token"] == "hf-from-env"
@@ -877,7 +687,6 @@ def _hub_request_params(model_kwargs: dict[str, Any]) -> dict[str, Any]:
             provider="huggingface-hub",
             model="openai/gpt-oss-120b",
             hf_provider="cerebras",
-            system_prompt="hi",
             model_kwargs=model_kwargs,
         ),
         secrets={"HF_TOKEN": "hf_test"},
@@ -899,16 +708,8 @@ def test_build_chat_model_huggingface_hub_keeps_a_configured_output_cap():
 # --- Direct-construction invariants and frozen configs ---------------------------
 
 
-def test_direct_construction_with_both_prompt_fields_raises():
-    with pytest.raises(ConfigError):
-        AgentConfig(
-            provider="fake", model="m", system_prompt="a", system_prompt_file="b.md"
-        )
-
-
-def test_direct_construction_with_no_prompt_raises():
-    with pytest.raises(ConfigError):
-        AgentConfig(provider="fake", model="m")
+def test_direct_construction_needs_no_persona():
+    assert AgentConfig(provider="fake", model="m").model == "m"
 
 
 @pytest.mark.parametrize(
@@ -934,13 +735,13 @@ def test_direct_construction_validates_like_the_loader(overrides: dict[str, Any]
 
 
 def test_configs_are_frozen():
-    cfg = WicaConfig(agent=AgentConfig(provider="fake", model="m", system_prompt="a"))
+    cfg = WicaConfig(agent=AgentConfig(provider="fake", model="m"))
     with pytest.raises(dataclasses.FrozenInstanceError):
-        cfg.agent.system_prompt = "b"  # type: ignore[misc]
+        cfg.agent.model = "b"  # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.agent = cfg.agent  # type: ignore[misc]
-    variant = dataclasses.replace(cfg.agent, system_prompt="b")
-    assert variant.system_prompt == "b" and cfg.agent.system_prompt == "a"
+    variant = dataclasses.replace(cfg.agent, model="b")
+    assert variant.model == "b" and cfg.agent.model == "m"
 
 
 # --- provider names and base_url --------------------------------------------------------
@@ -959,7 +760,7 @@ def test_an_old_provider_name_loads_as_the_new_one_with_a_warning(
     ("Provider names")."""
     with caplog.at_level("WARNING", logger="wica.config"):
         loaded = WicaConfig.from_dict(_wica_dict(provider=old))
-        direct = AgentConfig(provider=old, model="m", system_prompt="hi")
+        direct = AgentConfig(provider=old, model="m")
 
     assert loaded.agent.provider == new
     assert direct.provider == new
@@ -992,7 +793,7 @@ def test_the_compatible_provider_needs_a_base_url():
     with pytest.raises(ConfigError, match="needs 'base_url'"):
         WicaConfig.from_dict(_wica_dict(provider=_COMPATIBLE, model="local"))
     with pytest.raises(ConfigError, match="needs 'base_url'"):
-        AgentConfig(provider=_COMPATIBLE, model="local", system_prompt="hi")
+        AgentConfig(provider=_COMPATIBLE, model="local")
 
 
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "fake", "huggingface-hub"])
@@ -1007,7 +808,6 @@ def test_base_url_is_rejected_with_any_other_provider(provider: str):
         AgentConfig(
             provider=provider,
             model="m",
-            system_prompt="hi",
             base_url="http://localhost/v1",
         )
 
@@ -1046,9 +846,7 @@ def test_openai_keeps_base_url_in_model_kwargs():
 def test_stream_output_defaults_to_the_mode_and_parses_a_boolean():
     # Unset: the output mode's default (streamed with tags, not with the output as a tool).
     assert AgentConfig.from_dict(_agent_dict()).stream_output is None
-    assert (
-        AgentConfig(provider="fake", model="x", system_prompt="p").stream_output is None
-    )
+    assert AgentConfig(provider="fake", model="x").stream_output is None
     cfg = WicaConfig.from_json(json.dumps(_wica_dict(stream_output=False))).agent
     assert cfg.stream_output is False
     assert AgentConfig.from_dict(_agent_dict(stream_output=True)).stream_output is True
@@ -1060,4 +858,4 @@ def test_stream_output_rejects_anything_but_a_boolean(value: Any):
     with pytest.raises(ConfigError, match="stream_output"):
         AgentConfig.from_dict(_agent_dict(stream_output=value))
     with pytest.raises(ConfigError, match="stream_output"):
-        AgentConfig(provider="fake", model="x", system_prompt="p", stream_output=value)
+        AgentConfig(provider="fake", model="x", stream_output=value)

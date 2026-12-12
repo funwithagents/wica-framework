@@ -28,10 +28,10 @@ config = WicaConfig(
     agent=AgentConfig(
         provider="anthropic",
         model="claude-haiku-4-5",
-        system_prompt="You are a friendly social robot.",
     )
 )
 wica = Wica.init(config)
+wica.set_persona_prompt("You are a friendly social robot.")
 wica.world.register(
     "speech_input",
     str,

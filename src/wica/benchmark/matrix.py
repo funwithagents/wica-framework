@@ -5,11 +5,10 @@ tag. Implements specs/benchmark.md, "The matrix".
                                            "requires_env": [...], "notes": "..."}]}
 
 An entry's `agent` block is the configuration (provider, model, key variable, history settings),
-merged over `agent_defaults` (the shared persona, typically; an either-or pair such as
-`system_prompt` / `system_prompt_file` is merged as alternatives, see `merge_agent`); a relative
-`system_prompt_file`
+merged over `agent_defaults` (shared settings such as a history window); a relative path
 resolves against the matrix file's directory when the target builds its `WicaConfig`
-(`Entry.base_dir`). `enabled: false` marks an opt-in entry; `skip_reason` gives the live tier's
+(`Entry.base_dir`). The persona is not in the matrix: it is the target's, the application under
+test. `enabled: false` marks an opt-in entry; `skip_reason` gives the live tier's
 gate — the key variable, `requires_env` — as a reason string or None.
 """
 
@@ -26,10 +25,6 @@ from typing import Any
 from wica.config import FAKE_PROVIDER, default_key_env
 
 _ENTRY_KEYS = {"id", "agent", "tags", "enabled", "requires_env", "notes"}
-# The agent block's either-or pair (specs/config.md): an entry that sets one member drops the
-# other from the defaults, so a fixture with an inline `system_prompt` can sit in a matrix whose
-# defaults carry the shared `system_prompt_file`.
-_EXCLUSIVE = (("system_prompt", "system_prompt_file"),)
 
 
 class MatrixError(ValueError):
@@ -157,16 +152,8 @@ def load_matrix(path: str | Path) -> Matrix:
 
 
 def merge_agent(defaults: dict[str, Any], agent: dict[str, Any]) -> dict[str, Any]:
-    """*agent* over *defaults*, the entry's keys winning; a default that is the other member of an
-    either-or pair the entry sets (`system_prompt` / `system_prompt_file`) is left out."""
-    merged = dict(defaults)
-    for first, second in _EXCLUSIVE:
-        if first in agent:
-            merged.pop(second, None)
-        if second in agent:
-            merged.pop(first, None)
-    merged.update(agent)
-    return merged
+    """*agent* over *defaults*, the entry's keys winning."""
+    return {**defaults, **agent}
 
 
 def select_entries(

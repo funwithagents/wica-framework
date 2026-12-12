@@ -33,8 +33,9 @@ def test_the_committed_matrix_has_one_default_per_provider_and_the_fake_fixture(
         "openai",
     ]
     assert all(e.enabled and e.agent.get("api_key_env") for e in defaults)
-    assert all(
-        e.agent["system_prompt_file"].endswith("prompts/wica.md") for e in defaults
+    # No persona in the matrix: the demo target sets its own.
+    assert not any(
+        {"system_prompt", "system_prompt_file"} & set(e.agent) for e in defaults
     )
     assert not FAKE.enabled and FAKE.skip_reason() is None
 

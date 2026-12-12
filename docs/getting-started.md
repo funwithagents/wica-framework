@@ -25,7 +25,6 @@ config = WicaConfig(
     agent=AgentConfig(
         provider="fake",  # a scripted model: no key, no network
         model="scripted",
-        system_prompt="You are a friendly social robot.",
         model_kwargs={
             "delay_s": 0,
             "script": [
@@ -52,6 +51,7 @@ async def dance() -> str:
 
 
 wica = Wica.init(config)  # owns the event loop, the World and the Agent
+wica.set_persona_prompt("You are a friendly social robot.")  # who the agent is
 wica.set_output_command(say)  # the model speaks by writing <say>…</say> in its text
 wica.register_command(dance)
 wica.world.register(
@@ -93,19 +93,19 @@ config = WicaConfig(
     agent=AgentConfig(
         provider="anthropic",
         model="claude-haiku-4-5",
-        system_prompt="You are a friendly social robot.",
     )
 )
 ```
 
-The key is read from `ANTHROPIC_API_KEY`, the provider's usual variable, when `Wica.init` builds the Agent (`api_key_env` names another); a config never holds the key, so it is safe to commit, and `Wica.init` raises `MissingSecretError` when the variable holds none. The extra for the provider must be installed, or `Wica.init` raises `ImportError` naming it. WICA appends a short **runtime primer** to your system prompt that tells the model how to read observations, that Commands run asynchronously and concurrently, how to speak (the output Command's tag), and that it may write `<noop/>` to not react; your persona stays verbatim before it.
+The key is read from `ANTHROPIC_API_KEY`, the provider's usual variable, when `Wica.init` builds the Agent (`api_key_env` names another); a config never holds the key, so it is safe to commit, and `Wica.init` raises `MissingSecretError` when the variable holds none. The extra for the provider must be installed, or `Wica.init` raises `ImportError` naming it. The persona is not in the config: it is your application's, set with `wica.set_persona_prompt(text)` (read it from a file, a database, your own settings). WICA appends a short **runtime primer** to it that tells the model how to read observations, that Commands run asynchronously and concurrently, how to speak (the output Command's tag), and that it may write `<noop/>` to not react; your persona stays verbatim before it.
 
 ## The lifecycle, in a host of your own
 
-`Wica.init` builds, the `set_*` and `register_*` calls wire, `start()` runs. The order within the wiring does not matter, but wire before you start: `set_output_command` recomposes the system prompt, and setting it after the first step rebuilds the message and drops the model's cached prefix.
+`Wica.init` builds, the `set_*` and `register_*` calls wire, `start()` runs. The order within the wiring does not matter, but wire before you start: `set_persona_prompt`, the prompt sections and `set_output_command` recompose the system prompt, and changing it after the first step rebuilds the message and drops the model's cached prefix.
 
 ```python
 wica = Wica.init(config)
+wica.set_persona_prompt(persona)
 wica.set_output_command(say)
 wica.register_command(dance)
 wica.world.register("speech_input", str, serialize_fn=render, triggers_llm_call=True)

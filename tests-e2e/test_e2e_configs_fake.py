@@ -13,7 +13,7 @@ from wica.config import ConfigError
 
 from support import PROVIDER_CONFIGS, load_e2e_config, output_as_tool
 
-AGENT = {"provider": "fake", "model": "scripted", "system_prompt": "Test."}
+AGENT = {"provider": "fake", "model": "scripted"}
 
 
 def write(tmp_path: Path, data: object) -> Path:

@@ -37,7 +37,6 @@ Then point the config at the server:
     "provider": "openai-chat-completions-compatible",
     "model": "local",
     "base_url": "http://127.0.0.1:8080/v1",
-    "system_prompt_file": "prompts/robot.md",
     "context_window": 8192,
     "model_timeout": 30,
     "model_kwargs": { "max_tokens": 512 }

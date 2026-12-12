@@ -10,7 +10,7 @@ From `wica`:
 
 | Name | What it is |
 |---|---|
-| `Wica` | The entry point: owns the loop, a `World` and an `Agent`; `init`, `start`/`stop`/`close`, `register_command`/`unregister_command`, `set_output_command`, the prompt sections, the Events |
+| `Wica` | The entry point: owns the loop, a `World` and an `Agent`; `init`, `start`/`stop`/`close`, `set_persona_prompt`, `register_command`/`unregister_command`, `set_output_command`, the prompt sections, the Events |
 | `World`, `WorldEntry`, `WorldEntryConfig`, `WorldEntryVersion` | The state registry (reached as `wica.world`), an entry snapshot (`key`, `type`, `current`, `previous`), its registration options, one version (`id`, `value`, `timestamp`) |
 | `TextPart`, `ImagePart`, `Content`, `ContentPart` | Provider-neutral multimodal content: `Content` is a `list` of parts, what a `serialize_fn` returns |
 | `Command` | A Command definition over a callable or an off-the-shelf LangChain tool, for a name or description override, `triggers_on_completion`, or tool wrapping |
@@ -30,12 +30,14 @@ Three subpackages are imported explicitly, never re-exported from `wica`: **`wic
 Wica.init(config: WicaConfig, *, coalesce_window: float = 0.2, loop: asyncio.AbstractEventLoop | None = None, secrets: Mapping[str, str] | None = None) -> Wica
 ```
 
-The one constructor. It builds a `World` and an `Agent` from the config and wires them. With no `loop`, the Wica creates one and runs it in a daemon thread from `start()`; with one, it adopts it and leaves running it to you. `coalesce_window` is the batch window for trigger bursts, in seconds ([../guides/world-and-inputs.md](../guides/world-and-inputs.md#bursts-are-coalesced)); `0` disables it. `secrets` maps variable names to keys your code holds: the variable the config names is looked up there first, then in the environment ([configuration.md](configuration.md#api-key)). Resolution happens here: the key variable is read, the prompt file is read, the provider's package is imported, so `MissingSecretError`, `ConfigError` and `ImportError` surface at `init`, not at config creation. `init` takes no application callables: the output Command is wired after it.
+The one constructor. It builds a `World` and an `Agent` from the config and wires them. With no `loop`, the Wica creates one and runs it in a daemon thread from `start()`; with one, it adopts it and leaves running it to you. `coalesce_window` is the batch window for trigger bursts, in seconds ([../guides/world-and-inputs.md](../guides/world-and-inputs.md#bursts-are-coalesced)); `0` disables it. `secrets` maps variable names to keys your code holds: the variable the config names is looked up there first, then in the environment ([configuration.md](configuration.md#api-key)). Resolution happens here: the key variable is read, the provider's package is imported, so `MissingSecretError`, `ConfigError` and `ImportError` surface at `init`, not at config creation. `init` takes no application content: the persona and the output Command are set after it.
 
 ## The `Wica` surface
 
 ```
 wica.world                      # the World (below); wica.agent — the Agent, rarely needed
+wica.set_persona_prompt(text)                     # who the agent is: opens the system prompt
+wica.persona_prompt                               # the persona as last set ("" until then)
 wica.register_command(fn_or_command)              # a plain callable, or Command(...) for options
 wica.unregister_command(name)                     # take a Command away; a call already issued finishes
 wica.add_prompt_section(name, text)               # named text after the persona; update_/remove_prompt_section
@@ -50,6 +52,7 @@ wica.response_guards                              # name -> guard, in the order 
 wica.on_<event>.subscribe(handler)                # the ten Events (below)
 ```
 
+- **`set_persona_prompt(text)`**: the persona, the application's text that opens the system prompt, verbatim, before the prompt sections and WICA's runtime primer. It is not configuration: read it where your application keeps it. It replaces the previous one; until it is set the prompt is the sections and the primer. Set it before `start()`; a change while running applies from the next model call and costs the cached prefix. [specs/agent.md](../../specs/agent.md), "The persona".
 - **`register_command(fn)`**: a sync or async function (its name and docstring become the tool's name and description), or a `Command`. Names are unique and `noop`, `next` and `cancel_command` are reserved: a duplicate or reserved name raises `ValueError`. Register before `start()`. [../guides/commands.md](../guides/commands.md).
 - **`unregister_command(name)`**: removes a registered Command and binds the model without it from the next step. A call already issued runs to its end; cancel it with its `call_id` if it must stop. A later call to it is an unknown Command, which the `unknown_command` guard sends back to the model. The name may be registered again. A reserved name or one not registered raises `ValueError`. [specs/commands.md](../../specs/commands.md), "Removing a Command".
 - **`add_prompt_section(name, text)` / `update_prompt_section(name, text)` / `remove_prompt_section(name)`**: named text placed after the persona, in the order added, before WICA's runtime primer; an update keeps the section's place. Sections survive a change of output Command. Add them before `start()`; a change while running applies from the next model call and costs the cached prefix, so state that changes often belongs in a World entry. An empty or duplicate name, or updating or removing an unknown one, raises `ValueError`. [specs/agent.md](../../specs/agent.md), "Prompt sections".
@@ -222,7 +225,7 @@ Each is an `Event[T]` you `.subscribe(handler)` on, multi-consumer, emitted on t
 
 | Error | Raised by | When |
 |---|---|---|
-| `ConfigError` | the loaders, `AgentConfig`, `Wica.init` | A missing, unknown or mistyped key, an invalid field combination; an unreadable prompt file; a `history_budget` with no known context window |
+| `ConfigError` | the loaders, `AgentConfig`, `Wica.init` | A missing, unknown or mistyped key, an invalid field combination; a persona in the config (`system_prompt`, `system_prompt_file`); a `history_budget` with no known context window |
 | `MissingSecretError` | `Wica.init` | No key under the variable the config reads (`api_key_env`, or the provider's default), in `secrets` or the environment (a `ConfigError` subclass; `.variable` names it). `MissingEnvError` is its deprecated former name |
 | `ImportError` | `Wica.init` | The selected provider's extra is not installed; the message names it |
 | `ValueError` | `register_command`, `unregister_command`, `set_output_command`, `remove_response_guard`, `add_response_guard`, `add_prompt_section`, `update_prompt_section`, `remove_prompt_section`, `world.register`, `Command` | A duplicate, reserved or unregistered Command name; a prompt section name empty, already added or unknown; an output Command whose name or signature does not fit [the contract](#the-output-command); an unknown or duplicate guard name; an invalid World key or an already registered one; a name or description override on a `BaseTool` |

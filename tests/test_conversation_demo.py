@@ -250,7 +250,6 @@ def _model(tmp_path: Path, conversation: Conversation) -> AppModel:
 def _fake(model: AppModel) -> None:
     """Save the scripted fake (the example config) as the app's config."""
     block = json.loads((_ROOT / "examples" / "configs" / "fake.json").read_text())
-    block["agent"]["system_prompt_file"] = str(app.PERSONA_FILE)
     block["agent"]["model_kwargs"]["delay_s"] = 0
     model.save({"wica": block})
 
@@ -271,7 +270,6 @@ def test_the_committed_default_config_is_the_app_s_default(tmp_path: Path):
         "agent": {
             "provider": "anthropic",
             "model": "claude-haiku-4-5",
-            "system_prompt_file": "wica.md",
         }
     }
     assert wica_setup.check_config(committed) == []
@@ -403,7 +401,9 @@ def test_a_failed_build_is_said_and_leaves_the_config_unlocked(tmp_path: Path):
     # Kept while the blockers come and go (it is not one); the next Start clears it.
     blockers, _ = follow_blockers(model, conversation, [], None)
     assert blockers == [] and "unplugged" in status_text(conversation, blockers)
-    model.save({"wica": {"agent": {"provider": "fake", "model": "m"}}})
+    # A key no shell sets: a blocker.
+    agent = {"provider": "anthropic", "model": "m", "api_key_env": _TEST_KEY}
+    model.save({"wica": {"agent": agent}})
     blockers, _ = follow_blockers(model, conversation, [], None, force=True)
     assert blockers and "unplugged" in status_text(conversation, blockers)
     assert conversation.start(model) == blockers
@@ -469,28 +469,32 @@ def test_a_saved_config_naming_a_set_variable_clears_the_blockers(
     assert "ready to start" in status_text(conversation, blockers)
 
 
-def test_a_relative_prompt_file_is_read_from_the_app_s_folder(
+def test_the_session_reads_the_persona_in_the_app_s_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     seen: list[WicaConfig] = []
 
-    def recording(config: WicaConfig) -> Running:
+    def recording(config: WicaConfig, persona: str | None = None) -> Running:
         seen.append(config)
-        return app.open_session(config)
+        return app.open_session(config, persona)
 
-    conversation = Conversation(recording)
+    conversation = Conversation(
+        lambda config: recording(config, app.read_persona(model.path))
+    )
     model = _model(tmp_path, conversation)
     _fake(model)
-    app.ensure_persona(model.path)
-    agent = dict(model.saved_config()["wica"]["agent"])
-    agent["system_prompt_file"] = "wica.md"
-    model.save({"wica": {"agent": agent}})
-    # Run from elsewhere: the setup checks and the session both read the folder's.
+    app.ensure_persona(model.path).write_text("You are a grumpy robot.")
+    # Run from elsewhere: the session reads the folder's persona, not the working directory's.
     monkeypatch.chdir(tmp_path)
 
     assert conversation.start(model) == []
+    running = conversation.current
+    assert running is not None
+    assert running.wica.persona_prompt == "You are a grumpy robot."
     conversation.stop()
-    assert seen[0].agent.system_prompt_file == str((model.path / "wica.md").resolve())
+    assert seen[0].agent.provider == "fake"
+    # With no `wica.md` next to the config, the bundled persona.
+    assert app.read_persona(tmp_path / "empty") == app.PERSONA_FILE.read_text()
 
 
 def test_launching_leaves_the_working_directory_alone(
@@ -552,14 +556,11 @@ _TEST_KEY = "WICA_DEMO_TEST_ONLY_KEY"
 
 
 def _config_file(folder: Path, agent: dict[str, object]) -> Path:
-    """A WICA document in *folder*, its persona next to it (`persona.md`, relative)."""
+    """A WICA document in *folder*, the demo's persona next to it (`wica.md`)."""
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "persona.md").write_text("You are a test robot.", encoding="utf-8")
+    (folder / "wica.md").write_text("You are a test robot.", encoding="utf-8")
     path = folder / "robot.json"
-    path.write_text(
-        json.dumps({"agent": {**agent, "system_prompt_file": "persona.md"}}, indent=2),
-        encoding="utf-8",
-    )
+    path.write_text(json.dumps({"agent": agent}, indent=2), encoding="utf-8")
     return path
 
 
@@ -583,6 +584,9 @@ class _Launched:
                         "open_on": open_on,
                         "status": conversation.status,
                         "config": None if running is None else running.config,
+                        "persona": None
+                        if running is None
+                        else running.wica.persona_prompt,
                     }
                 )
 
@@ -623,15 +627,13 @@ def test_the_demo_runs_a_config_file_as_it_is_and_starts_at_launch(
     config = call["config"]
     assert isinstance(config, WicaConfig)
     assert config.agent.provider == "fake"
-    assert config.agent.system_prompt_file == str(
-        (path.parent / "persona.md").resolve()
-    )
+    assert call["persona"] == "You are a test robot."
     # Read-only: never written, nothing copied next to it, no folder made.
     assert not model.editable
     with pytest.raises(RuntimeError):
         model.save(model.saved_config())
     assert path.read_bytes() == before
-    assert sorted(p.name for p in path.parent.iterdir()) == ["persona.md", "robot.json"]
+    assert sorted(p.name for p in path.parent.iterdir()) == ["robot.json", "wica.md"]
 
 
 def test_from_a_file_no_start_leaves_the_session_stopped(
@@ -691,13 +693,6 @@ def test_every_example_config_runs_as_a_config_file(tmp_path: Path):
         saved = model.saved_config()
         assert saved == {"wica": json.loads(path.read_text())}, path.name
         assert model.check_config(saved) == [], path.name
-        # The persona, relative to the file, is found against its directory.
-        prompt = [
-            item
-            for item in model.check_setup(saved)
-            if item.id == "file:system_prompt_file"
-        ]
-        assert [item.status for item in prompt] == ["ready"], path.name
         assert starts_at_launch(model, None) and not model.editable
 
 
@@ -734,7 +729,6 @@ def test_the_config_app_saves_a_wica_document_to_its_file(
         "agent": {
             "provider": "fake",
             "model": "another",
-            "system_prompt_file": "persona.md",
         }
     }
     assert WicaConfig.from_json_file(path).agent.model == "another"

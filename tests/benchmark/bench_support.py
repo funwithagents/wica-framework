@@ -53,7 +53,6 @@ class FakeTarget:
                 "agent": {
                     "provider": "fake",
                     "model": "scripted",
-                    "system_prompt": "You are a test double.",
                     "model_kwargs": {
                         "delay_s": 0,
                         "script": self.script,

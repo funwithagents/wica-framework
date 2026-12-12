@@ -248,7 +248,6 @@ class Rig:
             agent=AgentConfig(
                 provider="fake",
                 model="fake",
-                system_prompt="You are a robot.",
                 model_kwargs={"script": script, "delay_s": 0.0},
                 max_next_steps=max_next_steps,
             )
@@ -531,9 +530,7 @@ def test_a_response_that_spoke_is_not_retried_but_a_silent_one_is(
 
 
 def test_the_output_command_is_validated_when_set() -> None:
-    wica = Wica.init(
-        WicaConfig(agent=AgentConfig(provider="fake", model="fake", system_prompt="x"))
-    )
+    wica = Wica.init(WicaConfig(agent=AgentConfig(provider="fake", model="fake")))
     try:
 
         def noop(text: str) -> None:

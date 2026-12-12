@@ -47,7 +47,6 @@ def unstarted_wica() -> Iterator[Callable[[str | None], Wica]]:
                 "agent": {
                     "provider": "fake",
                     "model": "scripted",
-                    "system_prompt": "You are a test robot.",
                     "model_kwargs": {"delay_s": 0, "script": [{"text": ""}]},
                 }
             }

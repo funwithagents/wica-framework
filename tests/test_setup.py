@@ -35,7 +35,6 @@ def _block(**agent: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "provider": "anthropic",
         "model": "claude-haiku-4-5",
-        "system_prompt": "You are terse.",
     }
     base.update(agent)
     return {"agent": {k: v for k, v in base.items() if v is not ...}}
@@ -98,7 +97,6 @@ def test_switching_provider_in_the_form_drops_the_model() -> None:
             "provider": "anthropic",
             "model": "claude-haiku-4-5",
             "api_key_env": "MY_KEY",
-            "system_prompt": "You are terse.",
             "max_retries": 2,
         }
     }
@@ -114,7 +112,6 @@ def test_switching_provider_in_the_form_drops_the_model() -> None:
     # The common fields stay; the old provider's model and key variable go.
     assert switched["agent"] == {
         "provider": "openai",
-        "system_prompt": "You are terse.",
         "max_retries": 2,
     }
     assert [p["path"] for p in setup.check_config(switched)] == ["/agent/model"]
@@ -187,8 +184,8 @@ PROBLEMS = [
     (_block(max_retries=None), "/agent/max_retries"),
     (_block(model_kwargs=[]), "/agent/model_kwargs"),
     (_block(api_key_env=""), "/agent/api_key_env"),
-    (_block(system_prompt_file="p.md"), "/agent"),
-    (_block(system_prompt=...), "/agent"),
+    (_block(system_prompt_file="p.md"), "/agent/system_prompt_file"),
+    (_block(system_prompt="You are terse."), "/agent/system_prompt"),
     (_block(base_url="http://x/v1"), "/agent/base_url"),
     (_block(provider="openai-chat-completions-compatible"), "/agent/base_url"),
     (
@@ -250,8 +247,7 @@ def test_a_config_the_loader_accepts_has_no_problem(config: dict[str, Any]) -> N
 def test_every_example_config_loads_from_its_file() -> None:
     for path in sorted((_ROOT / "examples" / "configs").glob("*.json")):
         config = WicaConfig.from_json_file(path)
-        assert config.agent.system_prompt_file is not None
-        assert Path(config.agent.system_prompt_file).is_file(), path.name
+        assert config.agent.provider, path.name
 
 
 # --- No provider imported --------------------------------------------------------------------
@@ -277,7 +273,7 @@ _BLOCKED = textwrap.dedent(
     out = {"schema": bool(setup.config_schema()), "setup": {}}
     for provider in ("anthropic", "openai", "gemini", "mistral", "huggingface-hub",
                      "openai-chat-completions-compatible"):
-        config = {"agent": {"provider": provider, "model": "m", "system_prompt": "p",
+        config = {"agent": {"provider": provider, "model": "m",
                             "base_url": "http://x/v1"}}
         if provider != "openai-chat-completions-compatible":
             del config["agent"]["base_url"]
@@ -313,68 +309,31 @@ def test_the_base_install_describes_and_checks_without_any_provider() -> None:
 # --- check_setup ------------------------------------------------------------------------------
 
 
-def test_check_setup_reports_the_extra_the_key_and_the_prompt_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_check_setup_reports_the_extra_and_the_key(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    prompt = tmp_path / "persona.md"
-    config = _block(system_prompt=..., system_prompt_file=str(prompt))
+    config = _block()
 
     items = setup.check_setup(config)
 
     assert [(i["id"], i["status"], i["preparable"], i["required"]) for i in items] == [
         ("extra:wica[anthropic]", "ready", False, True),
         ("key:ANTHROPIC_API_KEY", "missing", False, True),
-        ("file:system_prompt_file", "missing", False, True),
     ]
     assert "ANTHROPIC_API_KEY" in items[1]["detail"]
-    assert str(prompt) in items[2]["detail"]
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "")
     assert setup.check_setup(config)[1]["status"] == "missing"
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-set")
-    prompt.write_text("You are terse.", encoding="utf-8")
-    assert [i["status"] for i in setup.check_setup(config)] == ["ready"] * 3
-
-
-def test_a_relative_prompt_file_is_found_against_base_dir_not_the_working_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder = tmp_path / "app"
-    folder.mkdir()
-    (folder / "persona.md").write_text("You are terse.", encoding="utf-8")
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    monkeypatch.chdir(elsewhere)
-    config = _block(provider="fake", system_prompt=..., system_prompt_file="persona.md")
-
-    found = setup.check_setup(config, base_dir=str(folder))
-    assert [(i["id"], i["status"]) for i in found] == [
-        ("file:system_prompt_file", "ready")
-    ]
-    assert str(folder / "persona.md") in found[0]["detail"]
-    # The loader locates it the same way.
-    loaded = WicaConfig.from_dict(config, base_dir=folder)
-    assert loaded.agent.system_prompt_file == str((folder / "persona.md").resolve())
-    # Without a folder, the working directory: not there.
-    assert setup.check_setup(config)[0]["status"] == "missing"
-    monkeypatch.chdir(folder)
-    assert setup.check_setup(config)[0]["status"] == "ready"
-
-
-def test_the_example_configs_find_their_persona_against_their_own_folder() -> None:
-    folder = str(_ROOT / "examples" / "configs")
-    for name, config in _examples().items():
-        items = setup.check_setup(config, base_dir=folder)
-        prompt = [i for i in items if i["id"] == "file:system_prompt_file"]
-        assert [i["status"] for i in prompt] == ["ready"], name
+    assert [i["status"] for i in setup.check_setup(config)] == ["ready"] * 2
 
 
 def test_the_machine_functions_take_base_dir() -> None:
     config = _examples()["fake.json"]
     folder = str(_ROOT / "examples" / "configs")
-    with pytest.raises(ValueError, match="file:system_prompt_file"):
-        setup.prepare(config, "file:system_prompt_file", base_dir=folder)
+    with pytest.raises(ValueError, match="key:ANTHROPIC_API_KEY"):
+        setup.prepare(config, "key:ANTHROPIC_API_KEY", base_dir=folder)
     assert setup.options("models", config, base_dir=folder) == []
     assert setup.probe(config, base_dir=folder)["ok"] is True
 
@@ -430,8 +389,6 @@ def test_every_item_is_required_and_none_is_preparable(
     config = _block(
         provider=provider,
         api_key_env="SOME_KEY",
-        system_prompt=...,
-        system_prompt_file=str(tmp_path / "persona.md"),
         **(
             {"base_url": "http://x/v1"}
             if provider == "openai-chat-completions-compatible"
@@ -452,12 +409,11 @@ def test_every_item_is_required_and_none_is_preparable(
     [
         "extra:wica[anthropic]",
         "key:ANTHROPIC_API_KEY",
-        "file:system_prompt_file",
         "weights:nothing",
     ],
 )
 def test_prepare_refuses_every_item_naming_it(item: str) -> None:
-    config = _block(system_prompt=..., system_prompt_file="persona.md")
+    config = _block()
     with pytest.raises(ValueError, match=re.escape(repr(item))):
         setup.prepare(
             config, item, on_progress=lambda progress: pytest.fail(str(progress))

@@ -58,19 +58,19 @@ One JSON file lists every configuration, so adding a model is adding a row:
 
 ```json
 {
-  "agent_defaults": {"system_prompt_file": "../prompts/robot.md"},
+  "agent_defaults": {"history_reactions": 20},
   "entries": [
     {"id": "anthropic/claude-haiku-4-5",
      "agent": {"provider": "anthropic", "model": "claude-haiku-4-5", "api_key_env": "WICA_ANTHROPIC_API_KEY"},
      "tags": ["api", "default"], "notes": "the committed model"},
     {"id": "fake",
-     "agent": {"provider": "fake", "model": "scripted", "system_prompt": "…", "model_kwargs": {"script": ["…"]}},
+     "agent": {"provider": "fake", "model": "scripted", "model_kwargs": {"script": ["…"]}},
      "enabled": false, "tags": ["fixture"]}
   ]
 }
 ```
 
-- **`id`** is the label everywhere, by convention `<provider>/<model>`. **`agent`** is the config's agent block, merged over `agent_defaults` (entry keys win; `system_prompt` in an entry replaces a default `system_prompt_file`). A relative `system_prompt_file` resolves against the matrix file's directory through `entry.base_dir`.
+- **`id`** is the label everywhere, by convention `<provider>/<model>`. **`agent`** is the config's agent block, merged over `agent_defaults` (entry keys win). A relative path resolves against the matrix file's directory through `entry.base_dir`. The persona is not in the matrix: your target sets it, since it is part of the application under test.
 - **`tags`** are the selection vocabulary (`--tags`, `--exclude-tags`); **`enabled: false`** marks an opt-in row (`--include-disabled`); **`requires_env`** names extra variables that gate the row; **`notes`** is for the reader. Any other key lands in `entry.extra` for your target.
 
 ## The scenarios

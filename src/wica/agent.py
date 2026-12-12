@@ -43,7 +43,6 @@ from wica.config import (
     ConfigError,
     import_provider,
     resolve_api_key,
-    resolve_system_prompt,
 )
 from wica.content import Content, ImagePart, TextPart
 from wica.events import Event
@@ -1032,9 +1031,8 @@ class Agent:
         secrets: Mapping[str, str] | None = None,
     ) -> None:
         # Config-driven construction *is* the constructor — resolution happens here, at build. The
-        # config holds system_prompt/system_prompt_file (and api_key_env, resolved inside
-        # build_chat_model against `secrets`, then the environment) verbatim; resolve_system_prompt reads the prompt file if that's the form
-        # given, so an unreadable file or unset key env var surfaces here, not at config load. See
+        # config holds api_key_env verbatim, resolved inside build_chat_model against `secrets`,
+        # then the environment, so an unset key env var surfaces here, not at config load. See
         # specs/config.md ("Flow into the Agent") and specs/agent.md.
         #
         # `model` is an optional override: config builds the model unless a bespoke BaseChatModel is
@@ -1084,15 +1082,14 @@ class Agent:
         self._output_as_tool = False
         self._output_force = True
         self._output_tool: Command | None = None
-        # The system prompt the model receives is composed: the resolved persona (verbatim) followed
-        # by the application's prompt sections, then the WICA runtime primer (+ the output clause
-        # when an output Command is set). The persona is resolved once here (reading the prompt file
-        # if that's the form given) and kept, so set_output_command and the prompt-section methods
-        # can recompose the prompt — the only things that change its content — without touching
-        # the file again. In the intended flow (wire, then start) the combined
-        # string is fixed before the first step and stays in the cached deep prefix. See
-        # specs/agent.md ("System prompt composition").
-        self._persona = resolve_system_prompt(config)
+        # The system prompt the model receives is composed: the application's persona (verbatim,
+        # set with set_persona_prompt; empty until then) followed by its prompt sections, then the
+        # WICA runtime primer (+ the output clause when an output Command is set). Each of
+        # set_persona_prompt, the prompt-section methods and set_output_command recomposes it —
+        # the only things that change its content. In the intended flow (wire, then start) the
+        # combined string is fixed before the first step and stays in the cached deep prefix. See
+        # specs/agent.md ("System prompt composition", "The persona").
+        self._persona = ""
         # The application's named prompt sections, in the order added, composed between the persona
         # and the primer (add_prompt_section / remove_prompt_section). See specs/agent.md
         # ("Prompt sections").
@@ -1240,6 +1237,20 @@ class Agent:
             raise ValueError(f"no response guard named {name!r}")
         del self._guards[name]
 
+    def set_persona_prompt(self, text: str) -> None:
+        """Set the persona: the application's text that opens the system prompt, verbatim,
+        before the prompt sections and the WICA runtime primer. It replaces the previous one; an
+        empty text leaves the prompt to the sections and the primer. The prompt is recomposed:
+        the next model call uses it, a call in flight keeps the one it started with. See
+        specs/agent.md ("The persona")."""
+        self._persona = text
+        self.system_prompt = self._compose_system_prompt()
+
+    @property
+    def persona_prompt(self) -> str:
+        """The persona as last set (``""`` until ``set_persona_prompt``)."""
+        return self._persona
+
     def add_prompt_section(self, name: str, text: str) -> None:
         """Add a named section to the system prompt, after the persona and the sections already
         added, before the WICA runtime primer. An empty name or a name already added raises
@@ -1281,7 +1292,8 @@ class Agent:
         clause (an output Command and a <next> note that is not turned off). See specs/agent.md
         ("System prompt composition")."""
         persona = self._persona_with_sections()
-        primer = _RUNTIME_PRIMER
+        # With no persona and no section, the primer opens the prompt: no blank lines before it.
+        primer = _RUNTIME_PRIMER if persona else _RUNTIME_PRIMER.lstrip("\n")
         if self._history_reactions is not None or self._history_high is not None:
             primer += _HISTORY_WINDOW_PROMPT
         command, signature = self._output_command, self._output_signature
@@ -1321,11 +1333,12 @@ class Agent:
 
     def _persona_with_sections(self) -> str:
         """The persona, then each non-blank prompt section, one blank line between them; the
-        persona alone, verbatim, when there is none."""
+        persona alone, verbatim, when there is no section; "" when neither is set."""
         sections = [t.strip("\n") for t in self._prompt_sections.values() if t.strip()]
         if not sections:
             return self._persona
-        return "\n\n".join([self._persona.rstrip("\n"), *sections])
+        persona = self._persona.rstrip("\n")
+        return "\n\n".join([persona, *sections] if persona.strip() else sections)
 
     def set_output_command(
         self,

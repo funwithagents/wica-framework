@@ -92,14 +92,15 @@ from examples.conversation_demo.speaking import SpeakingSlot
 
 # --- Configuration -------------------------------------------------------------------
 
-# The persona the example configs read, and the one copied into the app's folder.
+# The demo's persona: the bundled one, copied into the app's folder to be edited there. The persona
+# is the app's, not the config's (specs/conversation-demo.md, "The persona"): a session reads
+# `wica.md` next to its config when there is one, else this file.
 PERSONA_FILE = Path(__file__).parent / "prompts" / "wica.md"
 
 # The demo's default config, committed next to this file: a WICA document (the app is bare: its
-# config is the library's own document, with no key around it), Anthropic with the persona the
-# app's folder holds (`wica.md`, relative, so it resolves against the folder), and no key: the key
-# is read from ANTHROPIC_API_KEY, the provider's default variable. app-setup writes it into an
-# empty folder at the first launch.
+# config is the library's own document, with no key around it), Anthropic, and no key: the key is
+# read from ANTHROPIC_API_KEY, the provider's default variable. app-setup writes it into an empty
+# folder at the first launch.
 DEFAULT_CONFIG_FILE = Path(__file__).parent / "default_config.json"
 DEFAULT_CONFIG: dict[str, Any] = json.loads(
     DEFAULT_CONFIG_FILE.read_text(encoding="utf-8")
@@ -120,12 +121,19 @@ APP = App(
 
 def ensure_persona(folder: Path) -> Path:
     """The persona in the app's folder, copied there from the bundled one when the folder has
-    none: the default config names it (`wica.md`), and the user edits it there. Never
-    overwritten."""
+    none, for the user to edit there. Never overwritten."""
     persona = folder / PERSONA_FILE.name
     if not persona.exists():
         persona.write_text(PERSONA_FILE.read_text(encoding="utf-8"), encoding="utf-8")
     return persona
+
+
+def read_persona(directory: Path | None = None) -> str:
+    """The persona a session runs with: `wica.md` in *directory* (the folder, or a config file's
+    directory) when there is one, else the bundled persona."""
+    candidate = directory / PERSONA_FILE.name if directory is not None else None
+    path = candidate if candidate is not None and candidate.is_file() else PERSONA_FILE
+    return path.read_text(encoding="utf-8")
 
 
 _demo_logger = logging.getLogger(__name__)
@@ -310,11 +318,13 @@ class Robot:
 # --- Composition ---------------------------------------------------------------------
 
 
-def build_system(config: WicaConfig) -> Wica:
-    """Step 1: build the Wica through the single entry point (Wica.init) and register the demo's
-    World entries. The key and the prompt file resolve here: MissingSecretError, ConfigError and
-    ImportError surface from this call (see specs/config.md, specs/wica.md)."""
+def build_system(config: WicaConfig, persona: str | None = None) -> Wica:
+    """Step 1: build the Wica through the single entry point (Wica.init), give it the persona
+    (*persona*, else the bundled one) and register the demo's World entries. The key resolves
+    here: MissingSecretError and ImportError surface from this call (see specs/config.md,
+    specs/wica.md)."""
     wica = Wica.init(config)
+    wica.set_persona_prompt(persona if persona is not None else read_persona())
     register_world(wica.world)
     return wica
 
@@ -337,10 +347,10 @@ def wire(wica: Wica, speaking: SpeakingSlot) -> Robot:
     return robot
 
 
-def open_session(config: WicaConfig) -> Running:
+def open_session(config: WicaConfig, persona: str | None = None) -> Running:
     """One session, in order: build, the presenters (subscribed before anything runs), wire,
     start. The Wica is closed again when a later step fails."""
-    wica = build_system(config)
+    wica = build_system(config, persona)
     try:
         running = Running(
             config=config,
@@ -383,17 +393,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     _demo_logger.setLevel(logging.INFO)
     _maybe_enable_console_traces()
 
-    conversation = Conversation(open_session)
+    # The persona is read when a session opens, next to the config the model has open.
+    conversation = Conversation(
+        lambda config: open_session(config, read_persona(model.path))
+    )
     # Building the model makes the folder ready and loads the .env next to the config; the config
     # is locked while a session runs.
     model = AppModel(APP, source, locked=conversation.locked)
     _demo_logger.info("config: %s", source.config_path)
     if isinstance(source, ConfigFolder):
-        # The folder's persona, copied there once; a file names its own, relative to it.
+        # The folder's persona, copied there once; a file's is a `wica.md` next to it, if any.
         ensure_persona(model.path)
-    # A relative path in the config (the default's `wica.md`) is the folder's, or the file's
-    # directory's: the session builds with it as `base_dir`, and app-setup passes the setup checks
-    # the same directory. From a file, the session starts at launch unless --no-start.
+    # From a file, the session starts at launch unless --no-start.
     starts = starts_at_launch(model, options.start)
     if starts:
         # With blockers (no key yet, at the first launch), they show on the Conversation tab.

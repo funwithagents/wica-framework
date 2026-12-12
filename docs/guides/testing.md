@@ -16,7 +16,6 @@ config = WicaConfig.from_dict(
         "agent": {
             "provider": "fake",
             "model": "scripted",
-            "system_prompt": "You are a test double.",
             "model_kwargs": {
                 "delay_s": 0,
                 "script": [
@@ -66,7 +65,7 @@ assert heard == ["I am in the kitchen."]
 - Each scripted tool call's name is validated against your registered Commands at the first model call: a typo raises instead of silently emitting an unknown call. The output Command is not among them: scripting it as a tool call raises, write its tag in a `text` step.
 - Every response reports **token usage** like a real provider: an estimate of the prompt's text length by default (so a `history_budget` can be watched tripping naturally), or a per-step `"usage": {"input_tokens": N, "output_tokens": M}` to trip it at a chosen step.
 - The script is JSON, so a committed `*.config.json` with `provider: "fake"` is a complete test fixture, the same loader as production.
-- For a model double that cannot live in JSON (a reactive, programmatic one), build the Agent directly with the raw-model override: `from wica.fake_model import FakeChatModel`, then `Agent(AgentConfig(provider="fake", model="…", system_prompt="…"), world=World(loop), loop=loop, model=FakeChatModel(...))`.
+- For a model double that cannot live in JSON (a reactive, programmatic one), build the Agent directly with the raw-model override: `from wica.fake_model import FakeChatModel`, then `Agent(AgentConfig(provider="fake", model="…"), world=World(loop), loop=loop, model=FakeChatModel(...))`, then `agent.set_persona_prompt("…")` if the test needs one.
 
 ## The harness: `TestRun`
 

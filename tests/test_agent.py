@@ -223,14 +223,13 @@ def make_agent(
 ) -> Agent:
     """Construct an Agent over an injected (fully-scripted) model. The Agent takes an AgentConfig
     and builds its own model from it; the `model=` override lets these tests supply the bespoke
-    ProgrammableChatModel the loop is driven over. The prompt is carried on the config. The output
+    ProgrammableChatModel the loop is driven over. The persona is set after construction. The output
     Command is not a constructor argument (build, then wire — see specs/agent.md, "Output
     wiring"); this helper folds the wiring step in for brevity, and subscribes `private_text` to
     `on_private_text`."""
     config = AgentConfig(
         provider="fake",
         model="test",
-        system_prompt=system_prompt,
         history_reactions=history_reactions,
         history_budget=history_budget,
         context_window=context_window,
@@ -240,6 +239,7 @@ def make_agent(
         stream_output=stream_output,
     )
     agent = Agent(config, world=world, loop=loop, model=model, **kwargs)
+    agent.set_persona_prompt(system_prompt)
     if private_text is not None:
         agent.on_private_text.subscribe(private_text)
     if output_command is not None:
@@ -1266,7 +1266,6 @@ def test_system_prompt_without_an_output_command_is_the_persona_then_the_primer(
         model,
         world=world,
         loop=loop,
-        system_prompt="You are terse.",
         private_text=private,
     )
 
@@ -1873,7 +1872,7 @@ def test_a_call_from_a_step_bound_to_the_command_runs_though_it_was_unregistered
 def test_prompt_sections_sit_between_the_persona_and_the_primer_in_order(
     loop, world, private
 ):
-    agent = _dummy_agent(loop, world, private, system_prompt="You are terse.\n")
+    agent = _dummy_agent(loop, world, private)
     bare = agent.system_prompt
     agent.add_prompt_section("hands", "## Hands\n\nYou see hand signs.\n")
     agent.add_prompt_section("voice", "## Voice\n\nYou speak.")
@@ -1896,6 +1895,48 @@ def test_prompt_sections_sit_between_the_persona_and_the_primer_in_order(
     assert agent.system_prompt.startswith("You are terse.\n\n## Voice\n\nYou speak.")
     agent.remove_prompt_section("voice")
     assert agent.system_prompt == bare
+
+
+def test_the_persona_opens_the_prompt_and_is_replaced_in_place(loop, world, private):
+    agent = _dummy_agent(loop, world, private, system_prompt="You are terse.")
+    agent.add_prompt_section("hands", "## Hands")
+    agent.set_output_command(_named("say"))
+    agent.set_persona_prompt("You are cheerful.")
+    prompt = agent.system_prompt
+    assert agent.persona_prompt == "You are cheerful."
+    assert prompt.startswith("You are cheerful.\n\n## Hands")
+    # The sections and the output clause survive the change of persona.
+    assert "<say>" in prompt and "You are terse." not in prompt
+
+
+def test_without_a_persona_the_prompt_opens_on_the_sections_or_the_primer(loop, world):
+    model = ProgrammableChatModel(respond=text_response("ok"))
+    agent = Agent(
+        AgentConfig(provider="fake", model="test"), world=world, loop=loop, model=model
+    )
+    assert agent.persona_prompt == ""
+    assert agent.system_prompt.startswith("---\nHow you operate")
+    agent.add_prompt_section("hands", "## Hands")
+    assert agent.system_prompt.startswith("## Hands\n\n---\nHow you operate")
+
+
+def test_a_persona_set_while_running_reaches_the_next_model_call(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    model = ProgrammableChatModel(respond=text_response("<noop/>"))
+    agent = make_agent(model, world=world, loop=loop, system_prompt="You are terse.")
+    agent.start()
+    world.update("input", "one")
+    wait_until(lambda: len(model.calls) == 1)
+    agent.set_persona_prompt("You are cheerful.")
+    world.update("input", "two")
+    wait_until(lambda: len(model.calls) == 2)
+    agent.stop()
+
+    systems = [str(call[0].content) for call in model.calls]
+    assert systems[0].startswith("You are terse.")
+    assert systems[1].startswith("You are cheerful.")
 
 
 def test_prompt_sections_refuse_an_empty_a_duplicate_or_an_unknown_name(
@@ -3792,10 +3833,9 @@ def test_only_anthropic_requests_carry_the_breakpoint(
             text_response("The sum is 3"),
         )
     )
-    config = AgentConfig(
-        provider=provider, model="test", system_prompt="You are terse."
-    )
+    config = AgentConfig(provider=provider, model="test")
     agent = Agent(config, world=world, loop=loop, model=model)
+    agent.set_persona_prompt("You are terse.")
     agent.on_private_text.subscribe(private)
     prompts: list[list[BaseMessage]] = []
     agent.on_prompt.subscribe(prompts.append)

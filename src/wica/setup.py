@@ -17,7 +17,6 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from typing import Any
 
 from wica.config import (
@@ -161,25 +160,6 @@ def check_setup(
                 "detail": "Set."
                 if present
                 else f"Set the environment variable {variable} (named by 'api_key_env').",
-                "preparable": False,
-                "required": True,
-            }
-        )
-    prompt_file = agent.get("system_prompt_file")
-    if isinstance(prompt_file, str) and prompt_file:
-        # A relative path is the config's folder's (`base_dir`), located exactly as
-        # `WicaConfig.from_dict(..., base_dir=...)` does; None: the working directory.
-        path = Path(prompt_file)
-        if base_dir is not None and not path.is_absolute():
-            path = Path(base_dir) / path
-        path = path.resolve()
-        exists = path.is_file()
-        found.append(
-            {
-                "id": "file:system_prompt_file",
-                "title": "System prompt file",
-                "status": "ready" if exists else "missing",
-                "detail": f"Found at {path}." if exists else f"No file at {path}.",
                 "preparable": False,
                 "required": True,
             }

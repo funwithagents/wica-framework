@@ -80,10 +80,10 @@ DEFAULT_MAX_NEXT_STEPS = 1
 class AgentConfig:
     """Plain data mirroring the dictionary/JSON ``agent`` block.
 
-    The ``*_env``/``*_file`` fields hold references resolved at Agent build, not during config
-    creation — see ``resolve_api_key`` / ``resolve_system_prompt`` and specs/config.md. There is no
-    ``api_key``: a config never holds a key (``Wica.init(..., secrets=...)`` takes keys held in
-    code).
+    ``api_key_env`` is a reference resolved at Agent build, not during config creation — see
+    ``resolve_api_key`` and specs/config.md. There is no ``api_key``: a config never holds a key
+    (``Wica.init(..., secrets=...)`` takes keys held in code). There is no persona either: it is
+    the application's, set with ``Wica.set_persona_prompt`` (specs/agent.md, "The persona").
 
     Frozen: derive a variant with ``dataclasses.replace(...)`` rather than assigning. The structural
     invariants are enforced in ``__post_init__``, so direct construction fails the same way the
@@ -92,8 +92,6 @@ class AgentConfig:
 
     provider: str
     model: str
-    system_prompt: str | None = None
-    system_prompt_file: str | None = None
     # The variable holding the key; None for the provider's default (specs/config.md, "API key").
     api_key_env: str | None = None
     model_kwargs: dict[str, Any] = field(default_factory=dict)
@@ -171,7 +169,7 @@ class WicaConfig:
         """Parse a WICA config from a JSON **string**. Like ``from_dict`` but for un-parsed text:
         it ``json.loads`` the string, then validates the same shape. A JSON string has no location
         of its own, so it takes the same optional ``base_dir`` as ``from_dict`` for locating a
-        relative ``system_prompt_file``; ``from_json_file`` supplies it from the file's directory.
+        relative path; ``from_json_file`` supplies it from the file's directory.
         See specs/config.md ("Plain dataclasses with dictionary and JSON loaders")."""
         try:
             data = json.loads(text)
@@ -184,9 +182,8 @@ class WicaConfig:
     @classmethod
     def from_json_file(cls, path: str | Path) -> WicaConfig:
         """Load a WICA config from a dedicated JSON **file**. Reads the file, then parses it via
-        ``from_json`` with ``base_dir`` derived from the file's own directory, so a relative
-        ``system_prompt_file`` is located relative to the config file and stays CWD-independent.
-        See specs/config.md ("System prompt")."""
+        ``from_json`` with ``base_dir`` derived from the file's own directory, so a relative path
+        is located relative to the config file and stays CWD-independent. See specs/config.md."""
         config_path = Path(path)
         try:
             text = config_path.read_text(encoding="utf-8")
@@ -217,6 +214,14 @@ API_KEY_REFUSED = (
     "in 'api_key_env'"
 )
 
+# The persona left the config: the application holds it and sets it on the Agent
+# (specs/config.md, "No persona in the config").
+PERSONA_MOVED = (
+    "agent: does not take {key!r}: the persona is the application's — read it where the "
+    "application keeps it and set it with wica.set_persona_prompt(text)"
+)
+_PERSONA_KEYS = ("system_prompt", "system_prompt_file")
+
 PROVIDER_FIELD = Field(
     "provider",
     "string",
@@ -236,18 +241,6 @@ MODEL_FIELD = Field(
 )
 
 COMMON_FIELDS: tuple[Field, ...] = (
-    Field(
-        "system_prompt",
-        "string",
-        "The persona, written here. Give it here or in 'system_prompt_file', not both.",
-        allow_empty=True,
-    ),
-    Field(
-        "system_prompt_file",
-        "string",
-        "The file holding the persona; a relative path is relative to the config's folder. "
-        "Give it here or in 'system_prompt', not both.",
-    ),
     Field(
         "history_reactions",
         "integer",
@@ -517,7 +510,11 @@ def agent_problems(data: Any) -> list[tuple[str, str]]:
     problems: list[tuple[str, str]] = []
     if "api_key" in data:
         problems.append(("api_key", API_KEY_REFUSED))
-    for key in sorted(set(data) - _AGENT_KEYS - {"api_key"}, key=str):
+    for key in _PERSONA_KEYS:
+        if key in data:
+            problems.append((key, PERSONA_MOVED.format(key=key)))
+    refused = {"api_key", *_PERSONA_KEYS}
+    for key in sorted(set(data) - _AGENT_KEYS - refused, key=str):
         problems.append((str(key), f"{_LABEL} unknown key {key!r}"))
     provider = data.get("provider")
     fields = (PROVIDER_FIELD,) + agent_fields(
@@ -546,20 +543,6 @@ def agent_problems(data: Any) -> list[tuple[str, str]]:
 def _rule_problems(data: dict[str, Any]) -> list[tuple[str, str]]:
     """The rules across fields, over a block whose fields are valid."""
     problems: list[tuple[str, str]] = []
-    has_inline = data.get("system_prompt") is not None
-    has_file = data.get("system_prompt_file") is not None
-    if has_inline and has_file:
-        problems.append(
-            (
-                "",
-                f"{_LABEL} specify at most one of 'system_prompt'/'system_prompt_file', "
-                "not both",
-            )
-        )
-    elif not has_inline and not has_file:
-        problems.append(
-            ("", f"{_LABEL} specify one of 'system_prompt'/'system_prompt_file'")
-        )
     # `base_url` is for the compatible server only (silently ignored, it would send the requests
     # to the vendor instead of the intended server); there, the address has one home. See
     # specs/config.md ("Providers").
@@ -586,7 +569,7 @@ def _rule_problems(data: dict[str, Any]) -> list[tuple[str, str]]:
 def _as_base_dir(base_dir: str | Path | None) -> Path | None:
     """Normalize the optional `from_dict`/`from_json` base directory (a `str` or `Path`) into the
     `Path | None` the `_parse_*` locate plumbing expects — the same base-dir context `from_json_file`
-    derives from the config file's own directory. See specs/config.md ("System prompt")."""
+    derives from the config file's own directory. See specs/config.md."""
     return Path(base_dir) if base_dir is not None else None
 
 
@@ -594,30 +577,18 @@ def _parse_agent_block(
     data: dict[str, Any], *, base_dir: Path | None
 ) -> dict[str, Any]:
     """Validate an `agent` block (raising its first problem) and read its values, a default
-    where one is absent. For a relative `system_prompt_file`, a caller-supplied base_dir
-    (from_json_file derives it from the config directory) absolutizes it against that directory,
-    so the path is bound to the config's location, not the process CWD — a locate, not a file
-    read; the read is deferred to resolve_system_prompt at build. See specs/config.md."""
+    where one is absent. `base_dir` locates the block's relative paths; no field holds one today
+    (specs/config.md, "Plain dataclasses with dictionary and JSON loaders")."""
     problems = agent_problems(data)
     if problems:
         raise ConfigError(problems[0][1])
     values = read_fields(
         data, agent_fields(data["provider"]), label=_LABEL, error=ConfigError
     )
-    prompt_file = values["system_prompt_file"]
-    if (
-        prompt_file is not None
-        and base_dir is not None
-        and not Path(prompt_file).is_absolute()
-    ):
-        # Locate against the config directory (absolutize) — no file *read*; .resolve() only
-        # normalizes `..`/symlinks (a stat-level lookup, tolerant of a missing file).
-        prompt_file = str((base_dir / prompt_file).resolve())
+    del base_dir  # no field holds a path today; kept for the loaders' signatures
     return {
         "provider": data["provider"],
         "model": values["model"],
-        "system_prompt": values["system_prompt"],
-        "system_prompt_file": prompt_file,
         # Kept as written: None leaves the variable to the provider's default at build.
         "api_key_env": data.get("api_key_env"),
         "model_kwargs": data.get("model_kwargs", {}),
@@ -684,23 +655,3 @@ def resolve_api_key(
     if not key:
         raise MissingSecretError(variable)
     return key
-
-
-def resolve_system_prompt(config: AgentConfig) -> str:
-    """Resolve the effective system prompt at Agent build: inline `system_prompt` if set, else the
-    contents of `system_prompt_file` (already absolutized by from_json_file). A missing/unreadable file
-    raises ConfigError naming the path. Load-time validation guarantees exactly one is set. See
-    specs/config.md ("System prompt")."""
-    if config.system_prompt is not None:
-        return config.system_prompt
-    if config.system_prompt_file is not None:
-        prompt_path = Path(config.system_prompt_file)
-        try:
-            return prompt_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise ConfigError(
-                f"could not read system_prompt_file {prompt_path}: {exc}"
-            ) from exc
-    raise ConfigError(
-        "agent: no system prompt configured"
-    )  # unreachable: __post_init__ guarantees exactly one is set

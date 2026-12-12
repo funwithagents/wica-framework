@@ -142,7 +142,6 @@ def _fake_agent(script: list[dict[str, Any]], *, output_command: bool) -> Wica:
         agent=AgentConfig(
             provider="fake",
             model="scripted",
-            system_prompt="You are a test robot.",
             model_kwargs={"delay_s": 0, "script": script},
         )
     )
@@ -313,11 +312,7 @@ def test_api_events_table_matches_wica() -> None:
         for name in re.findall(r"wica\.(on_[a-z_]+)", row[0])
     }
     agent = Wica.init(
-        WicaConfig(
-            agent=AgentConfig(
-                provider="fake", model="x", system_prompt="x", model_kwargs={}
-            )
-        )
+        WicaConfig(agent=AgentConfig(provider="fake", model="x", model_kwargs={}))
     )
     try:
         assert documented == {name for name in vars(agent) if name.startswith("on_")}
