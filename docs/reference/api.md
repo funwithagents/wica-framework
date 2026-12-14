@@ -36,10 +36,11 @@ The one constructor. It builds a `World` and an `Agent` from the config and wire
 
 ```
 wica.world                      # the World (below); wica.agent — the Agent, rarely needed
+wica.thinker                    # the thinker Agent with a `thinker` block, else None
 wica.set_persona_prompt(text)                     # who the agent is: opens the system prompt
 wica.persona_prompt                               # the persona as last set ("" until then)
-wica.register_command(fn_or_command)              # a plain callable, or Command(...) for options
-wica.unregister_command(name)                     # take a Command away; a call already issued finishes
+wica.register_command(fn_or_command, *, agent="agent")  # agent="thinker": the thinker's
+wica.unregister_command(name, *, agent="agent")    # take a Command away; a call already issued finishes
 wica.add_prompt_section(name, text)               # named text after the persona; update_/remove_prompt_section
 wica.prompt_sections                              # name -> text, in prompt order
 wica.set_output_command(fn_or_command | None, *, as_tool=False, force=True)
@@ -59,7 +60,8 @@ wica.on_<event>.subscribe(handler)                # the ten Events (below)
 - **`set_output_command(fn, *, as_tool=False, force=True)`**: the one function that receives what the model says to its user (speech, a chat bubble). By default the model speaks by writing a tag named after it in its response text, and the function is not a tool; `as_tool=True` binds it as a tool the model calls instead ([The output Command as a tool call](#the-output-command-as-a-tool-call)). Setting it recomposes the system prompt, so set it before `start()`. `None` clears it: no tag is taught and all the model's text is private. The contract is [The output Command](#the-output-command).
 - **Lifecycle**: `start()` starts the World then the Agent (and the loop thread when owned); `stop()` cancels in-flight Commands and stops both, keeping registrations, values, subscriptions and history; `close()` stops if needed and releases the loop. `start()` on a running Wica is a no-op; `start()` after `close()` raises `RuntimeError`.
 - **Response guards** check every model response before it is used, and send a wrong one back to the model: [Response guards](#response-guards).
-- **`wica.world` and `wica.agent` are borrowed references**, valid for the life of the Wica.
+- **`wica.thinker`**: with a `thinker` block in the config, the second Agent, which answers the talker's requests and supervises it; `None` without one. Its persona, prompt sections, guards and Events are reached on it (`wica.thinker.on_reaction_ended`, …); the `on_agent_*` Events stay the talker's. `register_command(fn, agent="thinker")` gives it a Command (its long work); without a thinker that raises `ValueError`. In a pair the built-in operations are reserved too: `ask_thinker` on the talker; `answer_request`, `guide_talker`, `correct_talker`, `stop_talker_output` and `stop_talker_command` on the thinker. The thinker's `set_output_command` raises `ValueError`. `start()` starts the World, the thinker, then the talker; `stop()` the reverse. [../guides/talker-thinker.md](../guides/talker-thinker.md); [specs/talker-thinker.md](../../specs/talker-thinker.md).
+- **`wica.world`, `wica.agent` and `wica.thinker` are borrowed references**, valid for the life of the Wica.
 
 [specs/wica.md](../../specs/wica.md).
 
@@ -73,7 +75,9 @@ world.register(key: str, type: type[T], *,
                triggers_llm_call=False,       # True: an update wakes the Agent (the entry is an Input)
                trigger_condition_fn=None,     # (old, new) -> bool: which updates trigger
                ttl=None,                      # timedelta: the value resets to None after it
-               bypass_coalescing=False)       # True: an update closes the batch window at once
+               bypass_coalescing=False,       # True: an update closes the batch window at once
+               audience=None,                 # "agent" or "thinker": seen by, and waking, that agent only
+               keep_if_busy=False)            # True: a trigger while its agent is busy runs one follow-up step
 world.update(key, value)        # from any thread, while running; TypeError on a wrong type
 world.get(key) -> Any           # a defensive copy of the current value
 world.get_entry(key) -> WorldEntry
@@ -94,10 +98,11 @@ world.is_running
 ## `Command`
 
 ```
-Command(fn: Callable | BaseTool, *, name: str | None = None, description: str | None = None, triggers_on_completion: bool = True)
+Command(fn: Callable | BaseTool, *, name: str | None = None, description: str | None = None, triggers_on_completion: bool = True, keep_if_busy: bool = False)
+wica.command.current_call_id() -> str | None   # inside a Command: its own call id
 ```
 
-Wraps a callable (name from `__name__`, description from the docstring, both overridable) or an existing LangChain `BaseTool` (its own name and description; overriding them raises `ValueError`). `triggers_on_completion=False` makes the Command's terminal completion wake no reasoning step. [../guides/commands.md](../guides/commands.md); [specs/commands.md](../../specs/commands.md).
+Wraps a callable (name from `__name__`, description from the docstring, both overridable) or an existing LangChain `BaseTool` (its own name and description; overriding them raises `ValueError`). `triggers_on_completion=False` makes the Command's terminal completion wake no reasoning step. `keep_if_busy=True` keeps its completion when the Agent is in a step: one follow-up step runs when that step ends, instead of the trigger being dropped. `wica.command.current_call_id()` returns the call id of the execution the calling code runs in (`agent:command:<call_id>` is its entry), `None` outside one. A `CommandExecution` also carries `agent` (who issued it), `progress` (a request's partial answer), `wake` and, when the thinker stopped it, `stopped_by` and `stop_reason`. [../guides/commands.md](../guides/commands.md); [specs/commands.md](../../specs/commands.md).
 
 ## The output Command
 
@@ -217,7 +222,7 @@ Each is an `Event[T]` you `.subscribe(handler)` on, multi-consumer, emitted on t
 | `wica.on_agent_command` | `CommandIssued` | Each Command the model issues, once its arguments are complete: a tool call at dispatch, an output once per tag when its body is complete, with `is_output=True` and its whole `text`. A `<noop/>` response fires nothing |
 | `wica.on_agent_command_ended` | `CommandTrace` | A Command's terminal state (`complete`, `failed`, `cancelled`), an output's included, with its timing, `is_output`, and `triggers_step`: whether that end wakes a step (a tool call's `triggers_on_completion`, an output's granted `<next>` note; never a cancelled output) |
 | `wica.on_agent_private_text` | `str` | The text the model wrote outside its output tags in a step, when there is any, once the response is complete. Nobody hears it. With no output Command, all the model's text. The `<noop/>` and `<next>` tags are not part of it |
-| `wica.on_agent_reaction_ended` | `ReactionTrace` | Every reaction's record, at its end: the triggers, the phase stamps, the outcome, the Commands issued, outputs included (`command_call_ids`), whether it declined (`noop`), the token usage |
+| `wica.on_agent_reaction_ended` | `ReactionTrace` | Every reaction's record, at its end: the triggers, the phase stamps, the outcome, the Commands issued, outputs included (`command_call_ids`), whether it declined (`noop`), the token usage, the `<next>` note it wrote (`next_note`) and the agent that ran it (`agent`) |
 
 [../guides/latency-and-traces.md](../guides/latency-and-traces.md); [specs/instrumentation.md](../../specs/instrumentation.md).
 

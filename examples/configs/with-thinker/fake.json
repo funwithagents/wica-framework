@@ -1,0 +1,22 @@
+{
+  "agent": {
+    "provider": "fake",
+    "model": "scripted",
+    "model_kwargs": {
+      "default": {
+        "text": "<say>Hello! I am the scripted fake: every answer of mine is this one.</say>"
+      }
+    }
+  },
+  "thinker": {
+    "provider": "fake",
+    "model": "scripted",
+    "history_budget": null,
+    "wake_on": "request",
+    "model_kwargs": {
+      "default": {
+        "text": "<noop/>"
+      }
+    }
+  }
+}

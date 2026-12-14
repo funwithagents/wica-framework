@@ -96,7 +96,7 @@ Messages keep the `agent: ` prefix: `"agent: 'history_reactions' must be an inte
 
 `config_schema()["schema"]`:
 
-- **The root** — an object with one required property, `agent`.
+- **The root** — an object with one required property, `agent`, and one optional, `thinker`: the same provider branches as `agent`, titled **"Thinker"**, with the thinker's own fields ([config.md](config.md), "The `thinker` block").
 - **`agent`** — titled **"Provider"**, with a description saying what it chooses; the common fields as its `properties` (none required), and one `oneOf` branch per known provider, in the table's order. Each branch has the title `"<Title> (<kind>)"` ("Anthropic (hosted)", "Scripted fake (fixture)"), `provider` as a `const`, and its own fields; its `required` is `provider` plus its own required fields (`model`, and `base_url` for the compatible server). Switching provider in a form drops the old branch's fields: `model` is emptied, to be filled again for the new provider (no provider suggests a default model), and `api_key_env` goes back to the new provider's default.
 - **`api_key_env`** carries `x-secret-env` and, where the provider has one, the default variable, so the Secrets tab lists it for a fresh config.
 - A renamed provider has no branch: the schema offers current names only, `check_config` still accepts the old one.
@@ -104,6 +104,8 @@ Messages keep the `agent: ` prefix: `"agent: 'history_reactions' must be an inte
 ## `check_setup`
 
 Asked only about a config `check_config` accepts. Every item is **required** (a session cannot start without it) and **not preparable** (only the user can provide it: install the extra, set the key); WICA has nothing a session would fetch by itself, the providers being hosted or a server of the user's own. Its items, in order:
+
+With a `thinker` block, its extra and key are listed too, after the agent's; an item both need (the same extra, the same variable) is listed once. `required_extras` returns both extras and `probe` calls both providers.
 
 1. **The extra** — `extra:wica[<extra>]`, titled `"<Title> extra"`, never preparable: `ready` ("Installed.") when the provider's packages import (the imports are tried, not looked up: a broken install shows), else `missing` with the install hint `build_chat_model` raises (one home: `import_provider`). `fake` and an unknown provider have none.
 2. **The key** — `key:<VARIABLE>`, for the variable `api_key_env` names or, absent, the provider's default; `ready` when set and non-empty in the environment, else `missing` with a sentence naming the variable. None for `fake`, nor for a provider without a default when no variable is named.

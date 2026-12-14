@@ -43,8 +43,27 @@ def _block(**agent: Any) -> dict[str, Any]:
 # --- The description --------------------------------------------------------------------
 
 
+def _pair_examples() -> dict[str, dict[str, Any]]:
+    """Every example config with a thinker block, by file name."""
+    folder = _ROOT / "examples" / "configs" / "with-thinker"
+    return {
+        path.name: json.loads(path.read_text(encoding="utf-8"))
+        for path in sorted(folder.glob("*.json"))
+    }
+
+
 def test_the_contract_s_conformance_check_passes_over_the_examples() -> None:
-    check_contract(setup, list(_examples().values()))
+    check_contract(setup, [*_examples().values(), *_pair_examples().values()])
+
+
+def test_there_is_a_pair_example_for_every_known_provider() -> None:
+    examples = _pair_examples()
+    assert {block["thinker"]["provider"] for block in examples.values()} == set(
+        PROVIDERS
+    )
+    for name, block in examples.items():
+        assert WicaConfig.from_dict(block).thinker is not None, name
+        assert setup.check_config(block) == [], name
 
 
 def test_there_is_an_example_for_every_known_provider() -> None:
@@ -614,3 +633,75 @@ def test_probe_of_an_unknown_provider_only_builds_it(
 
     assert result["ok"] is True and len(built) == 1
     assert "nothing was sent" in result["message"]
+
+
+# --- The thinker block (specs/setup.md) -------------------------------------------------------
+
+
+def _with_thinker(**thinker: Any) -> dict[str, Any]:
+    config = _block()
+    config["thinker"] = {
+        "provider": "anthropic",
+        "model": "claude-sonnet-5-5",
+        **thinker,
+    }
+    return config
+
+
+def test_the_schema_offers_an_optional_thinker_block() -> None:
+    schema = setup.config_schema()["schema"]
+    assert schema["required"] == ["agent"]
+    thinker = schema["properties"]["thinker"]
+    assert thinker["title"] == "Thinker"
+    assert [b["properties"]["provider"]["const"] for b in thinker["oneOf"]] == list(
+        PROVIDERS
+    )
+    properties = thinker["properties"]
+    assert properties["wake_on"]["default"] == "every_reaction"
+    assert properties["request_timeout"]["default"] == 30.0
+    assert "wake_on" not in schema["properties"]["agent"]["properties"]
+
+
+def test_check_config_reports_thinker_problems_at_their_path() -> None:
+    problems = setup.check_config(_with_thinker(wake_on="sometimes"))
+    assert [p["path"] for p in problems] == ["/thinker/wake_on"]
+
+
+def test_check_setup_lists_an_item_both_blocks_need_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("WICA_THINKER_KEY", raising=False)
+    shared = [i["id"] for i in setup.check_setup(_with_thinker())]
+    assert shared == ["extra:wica[anthropic]", "key:ANTHROPIC_API_KEY"]
+    own_key = [
+        i["id"]
+        for i in setup.check_setup(_with_thinker(api_key_env="WICA_THINKER_KEY"))
+    ]
+    assert own_key == [
+        "extra:wica[anthropic]",
+        "key:ANTHROPIC_API_KEY",
+        "key:WICA_THINKER_KEY",
+    ]
+
+
+def test_required_extras_has_both_blocks_extras_once() -> None:
+    assert setup.required_extras(_with_thinker()) == ["wica[anthropic]"]
+    other = _with_thinker()
+    other["thinker"] = {"provider": "openai", "model": "gpt-4o"}
+    assert setup.required_extras(other) == ["wica[anthropic]", "wica[openai]"]
+
+
+def test_probe_calls_both_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    probed: list[str] = []
+
+    def fake_probe(config: Any, key: str | None, timeout: float) -> str:
+        probed.append(config.model)
+        return f"{config.model} ok."
+
+    monkeypatch.setitem(setup._PROBES, "anthropic", fake_probe)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-set")
+    result = setup.probe(_with_thinker())
+    assert result["ok"] is True, result
+    assert probed == ["claude-haiku-4-5", "claude-sonnet-5-5"]
+    assert result["message"] == "claude-haiku-4-5 ok. Thinker: claude-sonnet-5-5 ok."

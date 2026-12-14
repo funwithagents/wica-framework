@@ -26,8 +26,11 @@ from wica.config import (
     MODEL_KWARGS_DESCRIPTION,
     OPENAI_CHAT_COMPLETIONS_COMPATIBLE,
     PROVIDERS,
+    THINKER_COMMON_FIELDS,
+    THINKER_FIELDS,
     AgentConfig,
     Provider,
+    ThinkerConfig,
     import_provider,
     provider_for,
     resolve_api_key,
@@ -60,8 +63,29 @@ def _branch(provider: Provider) -> dict[str, Any]:
     }
 
 
+def _block_schema(
+    title: str, description: str, common_fields: tuple[Any, ...]
+) -> dict[str, Any]:
+    common = fields_schema(common_fields)
+    return {
+        "type": "object",
+        "title": title,
+        "description": description,
+        "required": common["required"],
+        "properties": {
+            **common["properties"],
+            "model_kwargs": {
+                "type": "object",
+                "additionalProperties": True,
+                "description": MODEL_KWARGS_DESCRIPTION,
+                "x-advanced": True,
+            },
+        },
+        "oneOf": [_branch(provider) for provider in PROVIDERS.values()],
+    }
+
+
 def config_schema() -> dict[str, Any]:
-    common = fields_schema(COMMON_FIELDS)
     return {
         "contract": 1,
         "distribution": _DISTRIBUTION,
@@ -70,45 +94,52 @@ def config_schema() -> dict[str, Any]:
             "type": "object",
             "required": ["agent"],
             "properties": {
-                "agent": {
-                    "type": "object",
-                    "title": "Provider",
-                    "description": "Which provider runs the agent's model: a provider's API "
+                "agent": _block_schema(
+                    "Provider",
+                    "Which provider runs the agent's model: a provider's API "
                     "(hosted), a server of your own speaking OpenAI's Chat Completions API "
                     "(local), or the scripted fake, which needs no key and no network "
                     "(fixture).",
-                    "required": common["required"],
-                    "properties": {
-                        **common["properties"],
-                        "model_kwargs": {
-                            "type": "object",
-                            "additionalProperties": True,
-                            "description": MODEL_KWARGS_DESCRIPTION,
-                            "x-advanced": True,
-                        },
-                    },
-                    "oneOf": [_branch(provider) for provider in PROVIDERS.values()],
-                }
+                    COMMON_FIELDS,
+                ),
+                # Optional: a second, bigger model that answers the agent's requests and
+                # supervises it (specs/talker-thinker.md, specs/config.md).
+                "thinker": _block_schema(
+                    "Thinker",
+                    "Optional: a second, bigger model that answers the agent's requests, "
+                    "starts long work and supervises it. Its provider, as for the agent.",
+                    THINKER_COMMON_FIELDS + THINKER_FIELDS,
+                ),
             },
         },
     }
 
 
-def _selected(config: Any) -> tuple[Provider | None, dict[str, Any]]:
-    """The provider the WICA block selects (None for one WICA does not know, or none) and its
-    `agent` block."""
-    agent = config.get("agent") if isinstance(config, dict) else None
-    if not isinstance(agent, dict):
+_BLOCKS = ("agent", "thinker")
+
+
+def _selected(
+    config: Any, block: str = "agent"
+) -> tuple[Provider | None, dict[str, Any]]:
+    """The provider a block of the WICA block selects (None for one WICA does not know, or
+    none) and the block itself (`{}` when absent)."""
+    data = config.get(block) if isinstance(config, dict) else None
+    if not isinstance(data, dict):
         return None, {}
-    name = agent.get("provider")
-    return (provider_for(name) if isinstance(name, str) else None), agent
+    name = data.get("provider")
+    return (provider_for(name) if isinstance(name, str) else None), data
 
 
 def required_extras(config: dict[str, Any]) -> list[str]:
-    provider, _ = _selected(config)
-    if provider is None or provider.extra is None:
-        return []
-    return [f"{_DISTRIBUTION}[{provider.extra}]"]
+    extras: list[str] = []
+    for block in _BLOCKS:
+        provider, _ = _selected(config, block)
+        if provider is None or provider.extra is None:
+            continue
+        extra = f"{_DISTRIBUTION}[{provider.extra}]"
+        if extra not in extras:
+            extras.append(extra)
+    return extras
 
 
 def check_config(config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -130,7 +161,19 @@ def _key_variable(provider: Provider | None, agent: dict[str, Any]) -> str | Non
 def check_setup(
     config: dict[str, Any], *, base_dir: str | None = None
 ) -> list[dict[str, Any]]:
-    provider, agent = _selected(config)
+    found: list[dict[str, Any]] = []
+    for block in _BLOCKS:
+        provider, data = _selected(config, block)
+        for item in _block_items(provider, data):
+            if all(item["id"] != listed["id"] for listed in found):
+                found.append(item)
+    return found
+
+
+def _block_items(
+    provider: Provider | None, agent: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The extra and the key one block needs."""
     found: list[dict[str, Any]] = []
     if provider is not None and provider.extra is not None:
         try:
@@ -356,7 +399,17 @@ def _run_probe(
     problems = wica_problems(config)
     if problems:
         raise _ProbeFailure(problems[0][1])
-    agent = AgentConfig.from_dict(config["agent"], base_dir=base_dir)
+    message = _probe_block(
+        AgentConfig.from_dict(config["agent"], base_dir=base_dir), secrets
+    )
+    if "thinker" in config:
+        thinker = ThinkerConfig.from_dict(config["thinker"], base_dir=base_dir)
+        message += f" Thinker: {_probe_block(thinker, secrets)}"
+    return message
+
+
+def _probe_block(agent: AgentConfig, secrets: Mapping[str, str] | None) -> str:
+    """One block's probe: its message, or a _ProbeFailure."""
     if agent.provider == FAKE_PROVIDER:
         return "The scripted fake needs nothing to run."
     probe_provider = _PROBES.get(agent.provider)

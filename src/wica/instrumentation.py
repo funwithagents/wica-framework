@@ -90,6 +90,13 @@ class ReactionTrace:
     # Attempts rejected because their text was garbled, whether caught before anything was
     # delivered or retracted after an output had started. See specs/agent.md ("Garbled text").
     garbled_attempts: int = 0
+    # The agent that ran the reaction ("agent", or "thinker" in a pair): reaction ids count per
+    # agent, so a sink taking both keys a reaction by (agent, reaction_id). See
+    # specs/instrumentation.md and specs/talker-thinker.md ("The facade").
+    agent: str = "agent"
+    # The <next> note the reaction's response wrote, None without one: what the talker means to
+    # do once it has finished speaking (the thinker reads it as Planned).
+    next_note: str | None = None
 
     @property
     def coalescing_wait(self) -> float:
@@ -143,6 +150,8 @@ class CommandTrace:
     # specs/instrumentation.md ("Whether a Command's end triggers a step").
     is_output: bool = False
     triggers_step: bool = False
+    # The agent that issued it ("agent", or "thinker" in a pair).
+    agent: str = "agent"
 
     @property
     def duration(self) -> float:

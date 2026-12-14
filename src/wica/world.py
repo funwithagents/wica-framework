@@ -60,6 +60,11 @@ class WorldEntryConfig:
     trigger_condition_fn: Callable[[Any, Any], bool] | None = None
     ttl: timedelta | None = None
     bypass_coalescing: bool = False
+    # Which agent sees the entry (None: every agent) and whether a trigger arriving while that
+    # agent is in a step is kept for one follow-up step. Declarations the World carries and never
+    # acts on: each Agent filters and keeps on them. See specs/world.md, specs/talker-thinker.md.
+    audience: str | None = None
+    keep_if_busy: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,6 +85,10 @@ class WorldEntry:
     bypass_coalescing: bool
     current: WorldEntryVersion
     previous: WorldEntryVersion | None
+    # Copied from WorldEntryConfig like bypass_coalescing, so the trigger handler can tell whose
+    # wake it is without a config lookup.
+    audience: str | None = None
+    keep_if_busy: bool = False
 
 
 class World:
@@ -179,6 +188,8 @@ class World:
         trigger_condition_fn: Callable[[T | None, T | None], bool] | None = None,
         ttl: timedelta | None = None,
         bypass_coalescing: bool = False,
+        audience: str | None = None,
+        keep_if_busy: bool = False,
     ) -> None:
         validate_key(key)
         with self._lock:
@@ -193,6 +204,8 @@ class World:
                 trigger_condition_fn=trigger_condition_fn,
                 ttl=ttl,
                 bypass_coalescing=bypass_coalescing,
+                audience=audience,
+                keep_if_busy=keep_if_busy,
             )
             new_id = self._id_counters.get(key, 0) + 1
             self._id_counters[key] = new_id
@@ -204,6 +217,8 @@ class World:
                 bypass_coalescing=bypass_coalescing,
                 current=WorldEntryVersion(id=new_id, value=None, timestamp=now()),
                 previous=None,
+                audience=audience,
+                keep_if_busy=keep_if_busy,
             )
         _logger.debug(
             "registered %r (type=%s, include_in_prompt=%s, triggers_llm_call=%s, ttl=%s, "
@@ -320,6 +335,8 @@ class World:
                     id=new_id, value=stored_value, timestamp=now()
                 ),
                 previous=old_entry.current,
+                audience=old_entry.audience,
+                keep_if_busy=old_entry.keep_if_busy,
             )
             self._entries[key] = new_entry
 
@@ -459,16 +476,24 @@ class World:
             )
         return copy.deepcopy(entries)
 
-    def get_prompt_snapshot(self) -> list[tuple[WorldEntry, WorldEntryConfig]]:
+    def get_prompt_snapshot(
+        self, audience: str | None = None
+    ) -> list[tuple[WorldEntry, WorldEntryConfig]]:
         """Like get_prompt_entries(), but each entry is paired with a copy of its registration
         config, taken under one lock so the pair is consistent. The Agent captures the serializers
         from it at observation time so history renders identically regardless of later
-        unregister/re-register. See specs/world.md."""
+        unregister/re-register. With `audience`, only the entries whose audience is None or that
+        name: one agent's view. See specs/world.md."""
         with self._lock:
             pairs = [
                 (entry, self._configs[key])
                 for key, entry in self._entries.items()
                 if self._configs[key].include_in_prompt
+                and (
+                    audience is None
+                    or entry.audience is None
+                    or entry.audience == audience
+                )
             ]
             pairs.sort(
                 key=lambda pair: (

@@ -1,0 +1,18 @@
+{
+  "agent": {
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "context_window": 1048576,
+    "model_kwargs": {
+      "thinking_level": "low"
+    }
+  },
+  "thinker": {
+    "provider": "gemini",
+    "model": "gemini-3.8-flash",
+    "context_window": 1048576,
+    "model_kwargs": {
+      "thinking_level": "low"
+    }
+  }
+}

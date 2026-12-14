@@ -68,6 +68,19 @@ Runtime values that are callables or runtime objects are not configuration and s
 
 `agent.force_tool_call` no longer exists and is rejected as an unknown key: remove it from your config. Forcing a tool call is now an option of the wiring, `set_output_command(say, as_tool=True)` ([api.md](api.md#the-output-command-as-a-tool-call)), not configuration.
 
+## The `thinker` block
+
+Optional, beside `agent`: a second, bigger model that answers the agent's requests, starts long work and supervises it ([../guides/talker-thinker.md](../guides/talker-thinker.md)). Absent, there is no thinker and nothing changes. It takes every field of the `agent` block (its own provider, model, key variable, `model_kwargs`), read and validated the same way, with errors at `/thinker/...` and a missing key reported as `Thinker: no key under …`. It differs in these fields:
+
+| Field | Default | Notes |
+|---|---|---|
+| `thinker.wake_on` | `"every_reaction"` | Which talker reactions wake the thinker: `"every_reaction"`, `"output"` (those that said something or called a Command), `"request"` (those that called `ask_thinker`; no supervision) |
+| `thinker.request_timeout` | `30` | Seconds a request may wait for the thinker's first answer, partial or final, before it fails. Once answered, it stays open until its final answer or a cancellation. Must be greater than `model_timeout`, or the config is refused |
+| `thinker.model_timeout` | `20` | As in `agent`, with a longer default for a big model; `null` removes the deadline |
+| `thinker.history_budget` | `0.6` | As in `agent`, on by default since the thinker runs after every talker reaction; it needs a known context window (`context_window`, else the model profile); `null` turns it off |
+
+`stream_output` and `max_next_steps` are accepted and unused: the thinker has no output Command. With the `fake` provider, which has no context window, set `"history_budget": null`.
+
 ## API key
 
 A config never holds a key: it names the environment variable that does, so every config can be shared or committed as it is. `api_key_env` defaults to the provider's usual variable, so a fresh config works with the key your shell already exports:
