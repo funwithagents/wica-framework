@@ -472,3 +472,43 @@ def test_the_thinker_reserves_its_operations_and_has_no_output(world, loop):
     with pytest.raises(ValueError, match="the thinker has no output Command"):
         thinker.set_output_command(Command(say))
     thinker.set_output_command(None)  # clearing stays harmless
+
+
+def test_a_second_final_answer_to_the_same_request_is_refused(world, loop):
+    thinker, _, side = build_side(world, loop)
+    request = open_request(loop, world, side, "c3")
+    wait_until(lambda: "c3" in side.open_requests)
+
+    async def answer_twice() -> list[str]:
+        tool = thinker.commands["answer_request"].tool
+        first = await tool.ainvoke({"call_id": "c3", "text": "soup"})
+        second = await tool.ainvoke({"call_id": "c3", "text": "salad"})
+        return [first, second]
+
+    first, second = on_loop(loop, answer_twice())
+    assert first == "answered c3: the talker will pass it on"
+    # Refused either way: already answered, or closed once `ask` has resumed.
+    assert second in (
+        "refused: the request is already answered",
+        f"refused: the request is closed ({side._closed['c3']})",
+    )
+    assert request.result(WAIT) == "soup"
+
+
+def test_a_failed_step_with_a_wake_kept_runs_one_follow_up_not_two(world, loop):
+    async def respond(messages: list[BaseMessage]) -> AIMessage:
+        await asyncio.sleep(0.3)
+        raise RuntimeError("provider down")
+
+    model = ProgrammableChatModel(respond=respond)
+    thinker, _, side = build_side(world, loop, model=model)
+    thinker.start()
+    open_request(loop, world, side, "c3")
+    wait_until(lambda: "c3" in side.open_requests)
+    call_on_loop(loop, side.writer.wake)
+    wait_until(lambda: len(model.calls) == 1)
+    call_on_loop(loop, side.writer.wake)  # kept: the mark is set
+    wait_until(lambda: len(model.calls) == 2)
+    time.sleep(0.8)
+    assert len(model.calls) == 2
+    thinker.stop()

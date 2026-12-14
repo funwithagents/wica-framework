@@ -403,6 +403,10 @@ NO_OUTPUT_REASON = (
 )
 
 
+# How many closed requests are remembered, to say why a late answer is refused.
+_MAX_CLOSED = 200
+
+
 class RequestTimeout(Exception):
     """A request the thinker did not pick up in time (no answer at all within
     `request_timeout`)."""
@@ -509,6 +513,9 @@ class ThinkerSide:
         if not request.final.done():
             request.final.cancel()
         self._closed[call_id] = f"{how} at {_clock()}" + (f": {why}" if why else "")
+        # Kept only to explain a late answer: the newest ones are enough.
+        while len(self._closed) > _MAX_CLOSED:
+            del self._closed[next(iter(self._closed))]
 
     def _refuse(self, operation: str, why: str) -> str:
         self.writer.refused(operation, why)
@@ -528,6 +535,10 @@ class ThinkerSide:
                     else "no open request has this id"
                 )
                 return self._refuse(f"answer_request({call_id})", why)
+            if request.final.done():
+                return self._refuse(
+                    f"answer_request({call_id})", "the request is already answered"
+                )
             request.answered.set()
             if final:
                 if not request.final.done():
@@ -600,6 +611,10 @@ class ThinkerSide:
             self._retried_failure = False
             return
         if self._retried_failure or not self._open:
+            return
+        if self._thinker._kept:
+            # A wake is already kept: its follow-up step is the retry.
+            self._retried_failure = True
             return
         self._retried_failure = True
         _logger.warning(
