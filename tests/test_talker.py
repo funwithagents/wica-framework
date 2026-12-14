@@ -351,10 +351,13 @@ def test_stop_talker_output_cuts_that_output_and_its_next_step_does_not_run(make
         pair.loop,
     ).result(WAIT)
     assert again == "refused: c1 is over (cancelled)"
-    assert (
-        pair.world.get(ACTIVITY_KEY)
-        .lines[-1]
-        .endswith("refused stop_talker_output(c1): c1 is over (cancelled)")
+    refusal = "refused stop_talker_output(c1): c1 is over (cancelled)"
+    # In the record, or already read by the thinker, whose step clears it.
+    wait_until(
+        lambda: (
+            any(line.endswith(refusal) for line in pair.world.get(ACTIVITY_KEY).lines)
+            or any(refusal in activity_in(m) for m in pair.thinker_model.calls)
+        )
     )
     time.sleep(0.5)
     assert len(pair.talker_model.calls) == 1  # no step for its note, none for the stop

@@ -6090,7 +6090,14 @@ def test_a_terminal_write_keeps_progress_and_names_the_agent(loop, world):
     agent = make_agent(model, world=world, loop=loop, coalesce_window=0, name="thinker")
     agent.register_command(work)
     ended = threading.Event()
-    agent.on_command_ended.subscribe(lambda trace: ended.set())
+    finals: list[CommandExecution] = []
+
+    def on_ended(trace: CommandTrace) -> None:
+        # Read at the terminal write: the step it wakes retires the entry soon after.
+        finals.append(world.get(f"agent:command:{trace.call_id}"))
+        ended.set()
+
+    agent.on_command_ended.subscribe(on_ended)
     agent.start()
     world.update("input", "go")
     key = "agent:command:c1"
@@ -6099,7 +6106,7 @@ def test_a_terminal_write_keeps_progress_and_names_the_agent(loop, world):
     world.update(key, dataclasses.replace(world.get(key), progress="half"))
     loop.call_soon_threadsafe(release.set)
     assert ended.wait(WAIT_TIMEOUT)
-    final = world.get(key)
+    final = finals[0]
     assert (final.state, final.result, final.progress, final.agent, final.wake) == (
         "complete",
         "done",
