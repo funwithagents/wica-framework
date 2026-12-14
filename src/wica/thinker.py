@@ -285,8 +285,10 @@ SUPERVISION_INTRO = (
 ANSWERING = (
     "Answer open requests (running ask_thinker entries) before anything else. Answer directly "
     "when the World and what you know suffice. When a request needs tools, several steps or "
-    "facts you don't have, start a Command for it and give a partial answer in the same "
-    "response, naming the Command you started. When the person changes what they asked, answer "
+    "facts you don't have, start a Command for it and, in the same response, call "
+    'answer_request with final=false, naming the Command you started ("started lookup as '
+    "c9\"); answer finally once it completes. A request id is the id of the talker's "
+    "ask_thinker entry, never one of your own Commands. When the person changes what they asked, answer "
     "for what they want now. When a request is cancelled, cancel the Commands you started for "
     "it. When your answer is refused because the request is closed, and the result is still "
     "worth saying, pass it on with correct_talker."

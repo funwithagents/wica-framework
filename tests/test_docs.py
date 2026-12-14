@@ -17,6 +17,7 @@ import pytest
 import wica
 import wica.agent
 from wica import AgentConfig, TextPart, Wica, WicaConfig, World
+from wica.config import ThinkerConfig
 from wica.fake_model import FakeChatModel
 from wica.testing import TestRun
 
@@ -215,6 +216,14 @@ def test_the_testing_guide_scripted_tester_example_passes() -> None:
         agent.close()
 
 
+def test_the_thinker_guide_example_runs_on_the_fake(capsys) -> None:
+    _run(_DOCS / "guides" / "talker-thinker.md", "A thinker on the fake provider")
+    out = capsys.readouterr().out
+    assert out.index("robot says: Sure, let me look into it.") < out.index(
+        "robot says: I found one: a leek and potato soup."
+    )
+
+
 def test_the_latency_guide_subscription_prints_a_reaction(capsys) -> None:
     agent = _fake_agent([{"text": "Hello!"}], output_command=False)
     ended = threading.Event()
@@ -292,6 +301,22 @@ def test_configuration_field_table_matches_agent_config() -> None:
         for name in re.findall(r"`agent\.([a-z_]+)`", row[0])
     }
     assert documented == {f.name for f in dataclasses.fields(AgentConfig)}
+
+
+def test_configuration_thinker_table_matches_thinker_config() -> None:
+    section = _section(_DOCS / "reference" / "configuration.md", "The `thinker` block")
+    documented = {
+        name
+        for row in _table_rows(section)
+        for name in re.findall(r"`thinker\.([a-z_]+)`", row[0])
+    }
+    agent_fields = {f.name: f.default for f in dataclasses.fields(AgentConfig)}
+    own_or_changed = {
+        f.name
+        for f in dataclasses.fields(ThinkerConfig)
+        if f.name not in agent_fields or f.default != agent_fields[f.name]
+    }
+    assert documented == own_or_changed
 
 
 def test_api_imports_table_matches_the_public_api() -> None:

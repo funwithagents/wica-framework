@@ -1,6 +1,6 @@
 # The talker and the thinker
 
-**Status:** Todo
+**Status:** Done
 
 Builds [specs/talker-thinker.md](../specs/talker-thinker.md) and its consequences in [specs/world.md](../specs/world.md), [specs/commands.md](../specs/commands.md), [specs/agent.md](../specs/agent.md), [specs/config.md](../specs/config.md), [specs/wica.md](../specs/wica.md), [specs/instrumentation.md](../specs/instrumentation.md) and [specs/setup.md](../specs/setup.md). It is the first version and proof of concept from the analysis's suggested order: the framework's Agent as the talker, with a thinker on top, supervision included. Start it once `talker-thinker.md` is `Stable`.
 
@@ -105,3 +105,14 @@ Builds [specs/talker-thinker.md](../specs/talker-thinker.md) and its consequence
 - **Scenarios and measurement** (next plan): the risks in `talker-thinker.md` ("Risks to measure") as benchmark scenarios. That covers the delay from `ask_thinker` to the first answer with supervision on and off, how often corrections are said per talker model, over- and under-correction per check, routing, and answers that interrupt. It also adds the plain-Command baseline, a live e2e case per provider, and `wica.testing` following the thinker.
 - **The demo and the Gradio panels** showing the thinker's reactions and the activity record.
 - **The later evolutions** in `talker-thinker.md`: built-in sub-agents with their own loop and model, a realtime talker, the fixes for waiting requests.
+
+## Outcome
+
+Built as planned, with these additions and choices:
+
+- **Pair examples.** The setup contract's conformance check needs an example selecting every provider for the new `thinker` block, so `examples/configs/with-thinker/` holds one pair per provider (checked by `tests/test_setup.py`, not run by the demo).
+- **`ThinkerConfig.from_dict`**, so the setup contract reads a thinker block without a private parser.
+- **A live e2e file,** `tests-e2e/test_talker_thinker.py`, ahead of the scenarios plan: each provider config as the talker, Claude Sonnet 5.5 as the thinker (`WICA_THINKER_MODEL` to swap), four behaviours judged on what reaches the person or what runs: a request through a thinker Command and back, a stale fact corrected, a greeting not interrupted, a dropped request whose Command is cancelled (no ghost execution).
+- **Two prompt sentences made explicit** after the first live runs (spec updated): the talker says it is on it in the same response as `ask_thinker` (Haiku 4.5, Gemini and Mistral asked in silence before), and the thinker gives its partial answer with `answer_request(final=false)` when it starts a Command, and never uses one of its own Command ids as a request id (seen once with a failing talker).
+
+**Live smoke (step 13),** by hand on the shop application of the live file, both output modes: a request delegated through the thinker's order lookup came back to the person in 7 to 9 s with every talker that ran (Claude Haiku 4.5, Gemini, Mistral in tool mode, gpt-oss on the Hub); a stale closing time was corrected out loud within 3 to 4 s in tag and tool mode; a dropped request's lookup was cancelled within a second. OpenAI's key had no credits left, so its talker was not run. The results of the committed live file are in the pull request.

@@ -18,11 +18,12 @@ tests:
   - tests/test_thinker.py
   - tests/test_talker.py
   - tests-e2e/test_talker_thinker_fake.py
+  - tests-e2e/test_talker_thinker.py
 ---
 
 # Talker and thinker: two agents on one World
 
-**Status:** Stable
+**Status:** Implemented
 
 ## Purpose
 
@@ -238,7 +239,7 @@ Both prompts gain a section written by WICA. It sits after the application's per
 
 **In the talker's prompt: "The thinker".** It is generated from the thinker's application Commands (their names and descriptions) and says:
 
-> You work with a slower, stronger assistant, the thinker. It sees everything you see and more. Ask it with ask_thinker for anything long or hard, anything you don't know, or the status of something it's doing. It can: *(one line per thinker Command)*. While a request is running, tell the person you're on it, and don't answer it yourself. Its answers appear in the request's entry: pass them on in your own words. Don't write a next note to wait for an answer: the answer wakes you. Follow the guidance in agent:guidance. When agent:correction appears, correct yourself out loud, briefly. An output or action stopped by the thinker shows why: don't repeat it.
+> You work with a slower, stronger assistant, the thinker. It sees everything you see and more. Ask it with ask_thinker for anything long or hard, anything you don't know, or the status of something it's doing. It can: *(one line per thinker Command)*. When you ask, tell the person in the same response that you're on it, so they are not left waiting in silence. While a request is running, don't answer it yourself. Its answers appear in the request's entry: pass them on in your own words. Don't write a next note to wait for an answer: the answer wakes you. Follow the guidance in agent:guidance. When agent:correction appears, correct yourself out loud, briefly. An output or action stopped by the thinker shows why: don't repeat it.
 
 It is regenerated when a thinker Command is registered or removed.
 
@@ -248,7 +249,7 @@ It is regenerated when a thinker Command is registered or removed.
 
 > The talker is the agent the person hears. It runs on a smaller, faster model than yours, so that it can answer within a second, and it makes mistakes you are better placed to see. After each of its reactions you read what it heard, said and did in agent:thinker:activity. Entries marked "The talker's" are its Commands, not yours. Intervene when you are confident it is wrong.
 >
-> Answer open requests (running ask_thinker entries) before anything else. Answer directly when the World and what you know suffice. When a request needs tools, several steps or facts you don't have, start a Command for it and give a partial answer in the same response, naming the Command you started. When the person changes what they asked, answer for what they want now. When a request is cancelled, cancel the Commands you started for it. When your answer is refused because the request is closed, and the result is still worth saying, pass it on with correct_talker.
+> Answer open requests (running ask_thinker entries) before anything else. Answer directly when the World and what you know suffice. When a request needs tools, several steps or facts you don't have, start a Command for it and, in the same response, call answer_request with final=false, naming the Command you started ("started lookup as c9"); answer finally once it completes. A request id is the id of the talker's ask_thinker entry, never one of your own Commands. When the person changes what they asked, answer for what they want now. When a request is cancelled, cancel the Commands you started for it. When your answer is refused because the request is closed, and the result is still worth saying, pass it on with correct_talker.
 >
 > Look in particular for:
 > - A missed request: the person asked or told the agent something, and the talker didn't answer or act.
@@ -266,7 +267,7 @@ It is regenerated when a thinker Command is registered or removed.
 >
 > When in doubt, do nothing (<noop/>). A correction interrupts the conversation, so a small imprecision isn't worth one. Never intervene on style or wording alone.
 
-The wording is a starting point: each check gets a scenario showing both the miss and the correction (see "Risks to measure"). With `wake_on: "request"` there is no supervision, and the section is reduced to its second paragraph, under the title "Answering the talker".
+The two sentences on asking and on partial answers were made explicit after the first live runs: without them, small talkers asked in silence and the thinker skipped the partial answer. The wording is a starting point: each check gets a scenario showing both the miss and the correction (see "Risks to measure"). With `wake_on: "request"` there is no supervision, and the section is reduced to its second paragraph, under the title "Answering the talker".
 
 **The thinker's primer is the ordinary one** with no output Command: nobody reads its text. With no output, there is no `<next>`.
 
