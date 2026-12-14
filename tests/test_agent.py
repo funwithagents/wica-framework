@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import re
 import threading
@@ -29,12 +30,15 @@ from pydantic import Field
 from wica.agent import (
     Agent,
     AssistantTextRecord,
+    CommandExecution,
     CommandIssued,
     ObservationRecord,
     _command_ack,
     _EMPTY_OBSERVATION,
     _EMPTY_OBSERVATION_BLOCK,
     _assemble,
+    _serialize_command_execution,
+    _serialize_output_execution,
     _was_truncated,
     mark_cache_breakpoint,
 )
@@ -5693,3 +5697,455 @@ def test_a_new_response_cuts_the_old_output_at_its_first_words_before_the_guards
 
     assert cut_before_guard == [True]
     assert voice.cancelled[0] == "A long story begins."
+
+
+# --- Two agents on one World (specs/agent.md, "Two agents on one World") -------------------------
+
+
+def slow_text(
+    text: str, delay: float
+) -> Callable[[list[BaseMessage]], Awaitable[AIMessage]]:
+    async def respond(messages: list[BaseMessage]) -> AIMessage:
+        await asyncio.sleep(delay)
+        return AIMessage(content=text)
+
+    return respond
+
+
+def observed_keys(messages: list[BaseMessage]) -> str:
+    return messages[-1].text
+
+
+def test_an_entry_for_another_agent_neither_renders_nor_wakes(loop, world):
+    world.register(
+        "for_thinker",
+        str,
+        serialize_fn=identity_serialize,
+        triggers_llm_call=True,
+        audience="thinker",
+    )
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    model = ProgrammableChatModel(respond=text_response("<noop/>"))
+    agent = make_agent(model, world=world, loop=loop, coalesce_window=0)
+    agent.start()
+
+    world.update("for_thinker", "secret")
+    time.sleep(0.2)
+    assert model.calls == []
+    world.update("input", "hello")
+    wait_until(lambda: len(model.calls) == 1)
+    assert "hello" in observed_keys(model.calls[0])
+    assert "secret" not in observed_keys(model.calls[0])
+    agent.stop()
+
+
+def test_a_shared_entry_does_not_wake_an_agent_built_not_to(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    world.register(
+        "mine",
+        str,
+        serialize_fn=identity_serialize,
+        triggers_llm_call=True,
+        audience="thinker",
+    )
+    model = ProgrammableChatModel(respond=text_response("<noop/>"))
+    agent = make_agent(
+        model,
+        world=world,
+        loop=loop,
+        coalesce_window=0,
+        name="thinker",
+        wakes_on_shared=False,
+    )
+    agent.start()
+
+    world.update("input", "hello")
+    time.sleep(0.2)
+    assert model.calls == []
+    world.update("mine", "for you")
+    wait_until(lambda: len(model.calls) == 1)
+    # It still sees the shared entry: only its wakes are filtered.
+    assert "hello" in observed_keys(model.calls[0])
+    agent.stop()
+
+
+@pytest.mark.parametrize("kept", [1, 3])
+def test_keep_if_busy_triggers_during_a_step_run_exactly_one_follow_up(
+    loop, world, kept
+):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    world.register(
+        "answer",
+        str,
+        serialize_fn=identity_serialize,
+        triggers_llm_call=True,
+        keep_if_busy=True,
+    )
+    model = ProgrammableChatModel(respond=slow_text("<noop/>", 0.3))
+    agent = make_agent(model, world=world, loop=loop, coalesce_window=0)
+    triggered: list[str] = []
+    dropped: list[str] = []
+    agent.on_trigger.subscribe(lambda e: triggered.append(e.key))
+    agent.on_trigger_dropped.subscribe(lambda e: dropped.append(e.key))
+    agent.start()
+
+    world.update("input", "hello")
+    wait_until(lambda: len(model.calls) == 1)
+    for i in range(kept):
+        world.update("answer", f"a{i}")
+    wait_until(lambda: len(model.calls) == 2)
+    time.sleep(0.5)
+    assert len(model.calls) == 2  # one follow-up, however many were kept
+    assert dropped == []
+    assert triggered == ["input"] + ["answer"] * kept
+    assert f"a{kept - 1}" in observed_keys(model.calls[1])  # the World as it is now
+    agent.stop()
+
+
+def test_an_ordinary_trigger_during_a_step_is_still_dropped(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    model = ProgrammableChatModel(respond=slow_text("<noop/>", 0.3))
+    agent = make_agent(model, world=world, loop=loop, coalesce_window=0)
+    dropped: list[str] = []
+    agent.on_trigger_dropped.subscribe(lambda e: dropped.append(e.key))
+    agent.start()
+
+    world.update("input", "one")
+    wait_until(lambda: len(model.calls) == 1)
+    world.update("input", "two")
+    wait_until(lambda: dropped == ["input"])
+    time.sleep(0.4)
+    assert len(model.calls) == 1
+    agent.stop()
+
+
+def test_an_agent_keeping_every_trigger_reports_none_dropped(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    model = ProgrammableChatModel(respond=slow_text("<noop/>", 0.3))
+    agent = make_agent(
+        model, world=world, loop=loop, coalesce_window=0, keep_triggers_when_busy=True
+    )
+    dropped: list[str] = []
+    agent.on_trigger_dropped.subscribe(lambda e: dropped.append(e.key))
+    agent.start()
+
+    world.update("input", "one")
+    wait_until(lambda: len(model.calls) == 1)
+    world.update("input", "two")
+    world.update("input", "three")
+    wait_until(lambda: len(model.calls) == 2)
+    time.sleep(0.5)
+    assert len(model.calls) == 2 and dropped == []
+    assert "three" in observed_keys(model.calls[1])
+    agent.stop()
+
+
+def test_the_follow_up_step_runs_after_a_failed_model_call(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    calls = 0
+
+    async def respond(messages: list[BaseMessage]) -> AIMessage:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.3)
+        if calls == 1:
+            raise RuntimeError("provider down")
+        return AIMessage(content="<noop/>")
+
+    model = ProgrammableChatModel(respond=respond)
+    agent = make_agent(
+        model, world=world, loop=loop, coalesce_window=0, keep_triggers_when_busy=True
+    )
+    outcomes: list[str] = []
+    agent.on_reaction_ended.subscribe(lambda t: outcomes.append(t.outcome))
+    agent.start()
+
+    world.update("input", "one")
+    wait_until(lambda: len(model.calls) == 1)
+    world.update("input", "two")
+    wait_until(lambda: outcomes == ["model_error", "ok"])
+    agent.stop()
+
+
+def test_a_running_update_that_asks_to_wake_triggers_and_one_that_does_not_stays_silent(
+    loop, world
+):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    release = asyncio.Event()
+
+    async def long_task() -> str:
+        """A long task."""
+        await release.wait()
+        return "done"
+
+    model = ProgrammableChatModel(
+        respond=sequence(
+            tool_call_response([("long_task", {}, "t1")]),
+            text_response("<noop/>"),
+        )
+    )
+    agent = make_agent(model, world=world, loop=loop, coalesce_window=0)
+    agent.register_command(long_task)
+    agent.start()
+
+    world.update("input", "go")
+    key = "agent:command:c1"
+    wait_until(lambda: world.get(key).state == "running")
+    time.sleep(0.3)
+    calls = len(model.calls)
+    value = world.get(key)
+    world.update(key, dataclasses.replace(value, progress="half way"))
+    time.sleep(0.3)
+    assert len(model.calls) == calls
+    world.update(key, dataclasses.replace(value, progress="nearly", wake=True))
+    wait_until(lambda: len(model.calls) == calls + 1)
+    assert "Progress so far: nearly" in observed_keys(model.calls[-1])
+    loop.call_soon_threadsafe(release.set)
+    # The terminal write keeps the progress, names the agent and asks for no wake.
+    wait_until(
+        lambda: world.is_registered(key) is False or world.get(key).state == "complete"
+    )
+    agent.stop()
+
+
+def test_another_agents_entry_is_marked_left_in_place_and_not_cancellable(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    states: tuple[tuple[str, Literal["running", "complete"]], ...] = (
+        ("c7", "running"),
+        ("c8", "complete"),
+    )
+    for call_id, state in states:
+        key = f"agent:command:{call_id}"
+        world.register(key, CommandExecution, serialize_fn=_serialize_command_execution)
+        world.update(
+            key,
+            CommandExecution(
+                name="move_arm", args={}, state=state, result="ok", agent="agent"
+            ),
+        )
+    model = ProgrammableChatModel(
+        respond=sequence(
+            tool_call_response([("cancel_command", {"call_id": "c7"}, "x")]),
+            text_response("<noop/>"),
+        )
+    )
+    agent = make_agent(model, world=world, loop=loop, coalesce_window=0, name="thinker")
+    agent.start()
+
+    world.update("input", "hello")
+    wait_until(lambda: len(model.calls) == 2)
+    seen = observed_keys(model.calls[0])
+    assert "The talker's: Calling move_arm()" in seen
+    assert "The talker's: Called move_arm() → ok" in seen
+    assert world.is_registered(
+        "agent:command:c8"
+    )  # the talker retires it, not this agent
+    assert (
+        "Called cancel_command(call_id='c7') → c7 is the talker's, not yours: "
+        "cancel_command only cancels your own Commands"
+    ) in observed_keys(model.calls[1])
+    assert world.get("agent:command:c7").state == "running"
+    agent.stop()
+
+
+def test_own_entries_are_not_marked_and_a_single_agent_reads_as_before(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    model = ProgrammableChatModel(
+        respond=sequence(
+            tool_call_response([("ping", {}, "p")]),
+            text_response("<noop/>"),
+        )
+    )
+    agent = make_agent(model, world=world, loop=loop, coalesce_window=0)
+
+    async def ping() -> str:
+        """Ping."""
+        return "pong"
+
+    agent.register_command(ping)
+    agent.start()
+    world.update("input", "go")
+    wait_until(lambda: len(model.calls) == 2)
+    assert "Called ping() → pong" in observed_keys(model.calls[1])
+    assert "talker's" not in observed_keys(model.calls[1])
+    agent.stop()
+
+
+def test_the_after_observation_hook_runs_before_the_model_call(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    model = ProgrammableChatModel(respond=text_response("<noop/>"))
+    agent = make_agent(model, world=world, loop=loop, coalesce_window=0)
+    seen: list[tuple[list[str], int]] = []
+    agent._add_after_observation_hook(
+        lambda observation: seen.append(
+            ([item.entry.key for item in observation.entries], len(model.calls))
+        )
+    )
+    agent.start()
+    world.update("input", "go")
+    wait_until(lambda: len(model.calls) == 1)
+    assert seen == [(["input"], 0)]
+    agent.stop()
+
+
+def test_the_wica_section_sits_between_the_sections_and_the_primer(loop, world):
+    model = ProgrammableChatModel(respond=text_response("<noop/>"))
+    agent = make_agent(model, world=world, loop=loop, system_prompt="PERSONA")
+    agent.add_prompt_section("app", "APP SECTION")
+    agent._set_wica_section("## The thinker\n\nWICA SECTION")
+    prompt = agent.system_prompt
+    assert (
+        prompt.index("PERSONA")
+        < prompt.index("APP SECTION")
+        < prompt.index("WICA SECTION")
+        < prompt.index("How you operate (WICA runtime)")
+    )
+    assert "## The thinker" not in agent.prompt_sections
+    agent.set_persona_prompt("NEW PERSONA")
+    agent.add_prompt_section("later", "LATER")
+    assert agent.system_prompt.index("LATER") < agent.system_prompt.index(
+        "WICA SECTION"
+    )
+    agent._set_wica_section("")
+    plain = make_agent(model, world=world, loop=loop, system_prompt="NEW PERSONA")
+    plain.add_prompt_section("app", "APP SECTION")
+    plain.add_prompt_section("later", "LATER")
+    assert agent.system_prompt == plain.system_prompt
+
+
+def only_text(content: Content) -> str:
+    (part,) = content
+    assert isinstance(part, TextPart)
+    return part.text
+
+
+def test_progress_and_stops_render_and_the_terminal_write_keeps_agent_and_progress():
+    running = CommandExecution(
+        name="ask_thinker",
+        args={"request": "x"},
+        state="running",
+        progress="started search as c9",
+    )
+    assert only_text(_serialize_command_execution(running, None)).endswith(
+        "(still running — not finished)\nProgress so far: started search as c9"
+    )
+    stopped = CommandExecution(
+        name="move_arm",
+        args={},
+        state="cancelled",
+        stopped_by="thinker",
+        stop_reason="the person said stop",
+    )
+    assert only_text(_serialize_command_execution(stopped, None)) == (
+        "Called move_arm() → cancelled by the thinker: the person said stop"
+    )
+    cut = CommandExecution(
+        name="say",
+        args={"text": "Paris is in"},
+        state="cancelled",
+        stopped_by="thinker",
+        stop_reason="wrong city",
+    )
+    assert only_text(_serialize_output_execution(cut, None)) == (
+        'say output: "Paris is in" — cut off by the thinker: wrong city'
+    )
+
+
+def test_a_terminal_write_keeps_progress_and_names_the_agent(loop, world):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    release = asyncio.Event()
+
+    async def work() -> str:
+        """Work."""
+        await release.wait()
+        return "done"
+
+    model = ProgrammableChatModel(
+        respond=sequence(
+            tool_call_response([("work", {}, "w")]), text_response("<noop/>")
+        )
+    )
+    agent = make_agent(model, world=world, loop=loop, coalesce_window=0, name="thinker")
+    agent.register_command(work)
+    ended = threading.Event()
+    agent.on_command_ended.subscribe(lambda trace: ended.set())
+    agent.start()
+    world.update("input", "go")
+    key = "agent:command:c1"
+    wait_until(lambda: world.get(key).state == "running")
+    assert world.get_entry(key).audience == "thinker"  # a thinker's Command is its own
+    world.update(key, dataclasses.replace(world.get(key), progress="half"))
+    loop.call_soon_threadsafe(release.set)
+    assert ended.wait(WAIT_TIMEOUT)
+    final = world.get(key)
+    assert (final.state, final.result, final.progress, final.agent, final.wake) == (
+        "complete",
+        "done",
+        "half",
+        "thinker",
+        False,
+    )
+    agent.stop()
+
+
+def test_traces_and_spans_name_the_agent_and_carry_the_next_note(loop, world, spans):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+
+    def say(text: str) -> str:
+        """Say it."""
+        return "ok"
+
+    model = ProgrammableChatModel(
+        respond=sequence(
+            text_response("<say>One moment.</say><next>tell them the answer</next>"),
+            text_response("<noop/>"),
+        )
+    )
+    agent = make_agent(
+        model, world=world, loop=loop, coalesce_window=0, output_command=say
+    )
+    traces: list[ReactionTrace] = []
+    commands: list[CommandTrace] = []
+    agent.on_reaction_ended.subscribe(traces.append)
+    agent.on_command_ended.subscribe(commands.append)
+    agent.start()
+    world.update("input", "go")
+    wait_until(lambda: len(traces) == 2)
+    agent.stop()
+
+    assert [t.next_note for t in traces] == ["tell them the answer", None]
+    assert {t.agent for t in traces} == {"agent"} and commands[0].agent == "agent"
+    reaction_spans = [
+        s for s in spans.get_finished_spans() if s.name == "wica.agent.reaction"
+    ]
+    command_spans = [
+        s for s in spans.get_finished_spans() if s.name == "wica.agent.command"
+    ]
+    assert reaction_spans and command_spans
+    assert all(
+        s.attributes["wica.agent"] == "agent" for s in reaction_spans + command_spans
+    )

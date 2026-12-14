@@ -1,0 +1,16 @@
+{
+  "agent": {
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5"
+  },
+  "thinker": {
+    "provider": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "context_window": 1000000,
+    "model_kwargs": {
+      "output_config": {
+        "effort": "low"
+      }
+    }
+  }
+}

@@ -826,3 +826,146 @@ def test_a_history_budget_on_a_compatible_server_needs_the_server_context_size()
     server = ChatCompletionsServer("unused")
     with pytest.raises(ConfigError, match="context_window.*server's own context size"):
         Wica.init(compatible_config(server, history_budget=0.5)).close()
+
+
+# --- The thinker on the facade (specs/wica.md; specs/talker-thinker.md, "The facade") -------
+
+
+def pair_config(
+    talker: list[dict[str, Any]], thinker: list[dict[str, Any]], **thinker_fields: Any
+) -> WicaConfig:
+    return WicaConfig.from_dict(
+        {
+            "agent": {
+                "provider": "fake",
+                "model": "t",
+                "model_kwargs": {
+                    "script": talker,
+                    "default": {"text": "<noop/>"},
+                    "delay_s": 0,
+                },
+            },
+            "thinker": {
+                "provider": "fake",
+                "model": "k",
+                "history_budget": None,
+                "model_kwargs": {
+                    "script": thinker,
+                    "default": {"text": "<noop/>"},
+                    "delay_s": 0,
+                },
+                **thinker_fields,
+            },
+        }
+    )
+
+
+def test_without_a_thinker_block_there_is_no_thinker_and_nothing_to_register_on_it():
+    wica = Wica.init(fake_config())
+    try:
+        assert wica.thinker is None
+
+        def search(query: str) -> str:
+            """Search."""
+            return ""
+
+        with pytest.raises(ValueError, match="this Wica has no thinker"):
+            wica.register_command(search, agent="thinker")
+        with pytest.raises(ValueError, match="no agent named 'robot'"):
+            wica.register_command(search, agent="robot")
+        assert "## The thinker" not in wica.agent.system_prompt
+        assert not wica.world.is_registered("agent:thinker:activity")
+    finally:
+        wica.close()
+
+
+def test_a_thinker_block_builds_the_thinker_and_registers_on_it():
+    wica = Wica.init(pair_config([], []))
+    try:
+        assert wica.thinker is not None and wica.thinker.name == "thinker"
+
+        def search(query: str) -> str:
+            """Search the web."""
+            return ""
+
+        wica.register_command(search, agent="thinker")
+        assert "search" in wica.thinker.commands and "search" not in wica.agent.commands
+        assert "- search: Search the web." in wica.agent.system_prompt
+        wica.unregister_command("search", agent="thinker")
+        assert "search" not in wica.thinker.commands
+    finally:
+        wica.close()
+
+
+def test_start_starts_the_thinker_before_the_talker_and_stop_stops_it_after(
+    monkeypatch,
+):
+    wica = Wica.init(pair_config([], []))
+    order: list[str] = []
+    assert wica.thinker is not None
+    for name, agent in (("talker", wica.agent), ("thinker", wica.thinker)):
+        for method in ("start", "stop"):
+            original = getattr(agent, method)
+
+            def traced(original=original, label=f"{method} {name}") -> None:
+                order.append(label)
+                original()
+
+            monkeypatch.setattr(agent, method, traced)
+    wica.start()
+    wica.stop()
+    wica.close()
+    assert order == ["start thinker", "start talker", "stop talker", "stop thinker"]
+
+
+def test_an_audience_no_agent_has_is_warned_about_at_start(caplog):
+    wica = Wica.init(fake_config())
+    wica.world.register(
+        "for_thinker", str, serialize_fn=identity_serialize, audience="thinker"
+    )
+    wica.world.register("shared", str, serialize_fn=identity_serialize)
+    try:
+        with caplog.at_level("WARNING", logger="wica.wica"):
+            wica.start()
+        warnings = [r.getMessage() for r in caplog.records if r.name == "wica.wica"]
+        assert len(warnings) == 1 and "'for_thinker' is for 'thinker'" in warnings[0]
+    finally:
+        wica.close()
+
+
+def test_a_restart_cancels_open_requests_and_keeps_the_record_and_the_guidance():
+    wica = Wica.init(
+        pair_config(
+            [{"tool_calls": [{"name": "ask_thinker", "args": {"request": "recipes"}}]}],
+            [
+                {
+                    "tool_calls": [
+                        {"name": "guide_talker", "args": {"text": "They are vegan."}}
+                    ]
+                }
+            ],
+        )
+    )
+    try:
+        wica.world.register(
+            "speech_input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+        )
+        wica.start()
+        wica.world.update("speech_input", "Find me recipes.")
+        wait_until(lambda: wica.world.get("agent:guidance") == "They are vegan.")
+        assert wica.world.get("agent:command:c1").state == "running"
+        wica.stop()
+
+        assert wica.world.get("agent:command:c1").state == "cancelled"
+        lines = wica.world.get("agent:thinker:activity").lines
+        assert lines[-1].endswith("c1 ended: cancelled")
+        wica.start()
+        time.sleep(0.3)
+        assert wica.world.get("agent:guidance") == "They are vegan."
+        assert (
+            wica.world.get("agent:thinker:activity")
+            .lines[-1]
+            .endswith("c1 ended: cancelled")
+        )  # read at the thinker's next wake, not woken by the restart
+    finally:
+        wica.close()

@@ -5,9 +5,10 @@ import json
 import logging
 import os
 import warnings
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from dataclasses import fields as dataclass_fields
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -75,6 +76,16 @@ DEFAULT_MODEL_TIMEOUT = 10.0
 DEFAULT_MAX_RETRIES = 1
 DEFAULT_MAX_NEXT_STEPS = 1
 
+# The thinker's own defaults (specs/config.md, "The `thinker` block"): a big model reading a long
+# context gets a longer deadline, its history is bounded by default since it runs after every
+# talker reaction, and a request may wait this long for the thinker's first answer.
+DEFAULT_THINKER_MODEL_TIMEOUT = 20.0
+DEFAULT_THINKER_HISTORY_BUDGET = 0.6
+DEFAULT_REQUEST_TIMEOUT = 30.0
+WAKE_ON_VALUES = ("every_reaction", "output", "request")
+# Which talker reactions wake the thinker (specs/talker-thinker.md, "Waking it less often").
+WakeOn = Literal["every_reaction", "output", "request"]
+
 
 @dataclass(frozen=True)
 class AgentConfig:
@@ -128,12 +139,17 @@ class AgentConfig:
     stream_output: bool | None = None
 
     def __post_init__(self) -> None:
+        self._validate("agent", agent_problems)
+
+    def _validate(
+        self, label: str, problems_of: Callable[[Any], list[tuple[str, str]]]
+    ) -> None:
         # The validation the loaders run, over the declared fields, applied to direct construction
-        # too, so every AgentConfig instance is valid. See specs/config.md, specs/setup.md.
+        # too, so every instance is valid. See specs/config.md, specs/setup.md.
         renamed = PROVIDER_RENAMES.get(self.provider)
         if renamed is not None:
             _logger.warning(
-                "agent: provider %r is deprecated, use %r", self.provider, renamed
+                "%s: provider %r is deprecated, use %r", label, self.provider, renamed
             )
             object.__setattr__(self, "provider", renamed)
         # A None where the dataclass's own default is None stands for an absent key; any other
@@ -143,7 +159,7 @@ class AgentConfig:
             for f in dataclass_fields(self)
             if getattr(self, f.name) is not None or f.default is not None
         }
-        problems = agent_problems(values)
+        problems = problems_of(values)
         if problems:
             raise ConfigError(problems[0][1])
 
@@ -155,8 +171,33 @@ class AgentConfig:
 
 
 @dataclass(frozen=True)
+class ThinkerConfig(AgentConfig):
+    """The optional ``thinker`` block: every ``AgentConfig`` field, with the thinker's own
+    defaults for ``model_timeout`` (20 s) and ``history_budget`` (0.6), plus ``wake_on`` (which
+    talker reactions wake the thinker) and ``request_timeout`` (seconds a request may wait for the
+    thinker's first answer). See specs/config.md ("The `thinker` block") and
+    specs/talker-thinker.md ("Config")."""
+
+    model_timeout: float | None = DEFAULT_THINKER_MODEL_TIMEOUT
+    history_budget: float | None = DEFAULT_THINKER_HISTORY_BUDGET
+    wake_on: WakeOn = "every_reaction"
+    request_timeout: float = DEFAULT_REQUEST_TIMEOUT
+
+    def __post_init__(self) -> None:
+        self._validate("thinker", thinker_problems)
+
+    @classmethod
+    def from_dict(
+        cls, data: dict[str, Any], *, base_dir: str | Path | None = None
+    ) -> ThinkerConfig:
+        return cls(**_parse_thinker_block(data, base_dir=_as_base_dir(base_dir)))
+
+
+@dataclass(frozen=True)
 class WicaConfig:
     agent: AgentConfig
+    # The optional thinker (specs/talker-thinker.md): None, and nothing changes.
+    thinker: ThinkerConfig | None = None
 
     @classmethod
     def from_dict(
@@ -609,33 +650,146 @@ def _parse_agent_block(
     }
 
 
+# The `thinker` block's own fields, beside every `agent` field (specs/config.md, "The `thinker`
+# block").
+THINKER_FIELDS: tuple[Field, ...] = (
+    Field(
+        "wake_on",
+        "string",
+        "Which talker reactions wake the thinker: every one ('every_reaction'), those that "
+        "said something or called a Command ('output'), or only those that asked it "
+        "('request', no supervision).",
+        default="every_reaction",
+        choices=WAKE_ON_VALUES,
+    ),
+    Field(
+        "request_timeout",
+        "number",
+        "Seconds a request to the thinker may wait for its first answer before it fails; "
+        "must be greater than 'model_timeout'.",
+        default=DEFAULT_REQUEST_TIMEOUT,
+        exclusive_minimum=0,
+        advanced=True,
+    ),
+)
+
+# The common fields as the thinker block reads them: its own implied defaults.
+THINKER_COMMON_FIELDS: tuple[Field, ...] = tuple(
+    dataclass_replace(f, implied=DEFAULT_THINKER_MODEL_TIMEOUT)
+    if f.name == "model_timeout"
+    else dataclass_replace(f, implied=DEFAULT_THINKER_HISTORY_BUDGET)
+    if f.name == "history_budget"
+    else f
+    for f in COMMON_FIELDS
+)
+
+_THINKER_LABEL = "thinker:"
+
+
+def _relabel(message: str) -> str:
+    """An `agent` block's message, said of the `thinker` block."""
+    if message.startswith(_LABEL):
+        return _THINKER_LABEL + message[len(_LABEL) :]
+    return message
+
+
+def thinker_problems(data: Any) -> list[tuple[str, str]]:
+    """Every problem that makes a `thinker` block invalid, as `(field name, message)`: the
+    `agent` block's problems over its `AgentConfig` fields, its own fields', then the rule that a
+    request outlives one thinker step (`request_timeout` greater than `model_timeout`)."""
+    if not isinstance(data, dict):
+        return [("", f"{_THINKER_LABEL} must be a JSON object")]
+    own = {f.name for f in THINKER_FIELDS}
+    problems = [
+        (name, _relabel(message))
+        for name, message in agent_problems(
+            {k: v for k, v in data.items() if k not in own}
+        )
+    ]
+    problems += field_problems(
+        data, [f for f in THINKER_FIELDS if f.name in data], label=_THINKER_LABEL
+    )
+    if problems:
+        return problems
+    model_timeout = data.get("model_timeout", DEFAULT_THINKER_MODEL_TIMEOUT)
+    request_timeout = data.get("request_timeout", DEFAULT_REQUEST_TIMEOUT)
+    if model_timeout is not None and request_timeout <= model_timeout:
+        return [
+            (
+                "request_timeout",
+                f"{_THINKER_LABEL} 'request_timeout' ({request_timeout:g} s) must be greater "
+                f"than 'model_timeout' ({model_timeout:g} s): a request must outlive at least "
+                "one thinker step",
+            )
+        ]
+    return []
+
+
+def _parse_thinker_block(
+    data: dict[str, Any], *, base_dir: Path | None
+) -> dict[str, Any]:
+    """Validate a `thinker` block (raising its first problem) and read its values."""
+    problems = thinker_problems(data)
+    if problems:
+        raise ConfigError(problems[0][1])
+    own = {f.name for f in THINKER_FIELDS}
+    values = _parse_agent_block(
+        {k: v for k, v in data.items() if k not in own}, base_dir=base_dir
+    )
+    # Absent takes the thinker's default; an explicit null turns it off.
+    values["model_timeout"] = data.get("model_timeout", DEFAULT_THINKER_MODEL_TIMEOUT)
+    values["history_budget"] = data.get(
+        "history_budget", DEFAULT_THINKER_HISTORY_BUDGET
+    )
+    values.update(
+        read_fields(data, THINKER_FIELDS, label=_THINKER_LABEL, error=ConfigError)
+    )
+    return values
+
+
 def wica_problems(data: Any) -> list[tuple[str, str]]:
-    """Every problem of a WICA block (`{"agent": {...}}`), as `(JSON Pointer, message)`: its own
-    shape, then the `agent` block's problems under `/agent`. The loaders raise the first;
+    """Every problem of a WICA block (`{"agent": {...}}`, with an optional `"thinker"`), as
+    `(JSON Pointer, message)`: its own shape, then the `agent` block's problems under `/agent`
+    and the `thinker` block's under `/thinker`. The loaders raise the first;
     `wica.setup.check_config` reports them all. See specs/setup.md."""
     if not isinstance(data, dict):
         return [("", "config: must be a JSON object")]
     problems = [
         (f"/{key}", f"config: unknown key {key!r}")
-        for key in sorted(set(data) - {"agent"}, key=str)
+        for key in sorted(set(data) - {"agent", "thinker"}, key=str)
     ]
     if "agent" not in data:
-        return [*problems, ("/agent", "config: missing required key 'agent'")]
-    if not isinstance(data["agent"], dict):
-        return [*problems, ("/agent", "config: 'agent' must be an object")]
-    return problems + [
-        (f"/agent/{name}" if name else "/agent", message)
-        for name, message in agent_problems(data["agent"])
-    ]
+        problems.append(("/agent", "config: missing required key 'agent'"))
+    elif not isinstance(data["agent"], dict):
+        problems.append(("/agent", "config: 'agent' must be an object"))
+    else:
+        problems += [
+            (f"/agent/{name}" if name else "/agent", message)
+            for name, message in agent_problems(data["agent"])
+        ]
+    if "thinker" in data:
+        if not isinstance(data["thinker"], dict):
+            problems.append(("/thinker", "config: 'thinker' must be an object"))
+        else:
+            problems += [
+                (f"/thinker/{name}" if name else "/thinker", message)
+                for name, message in thinker_problems(data["thinker"])
+            ]
+    return problems
 
 
 def _parse_wica_block(data: dict[str, Any], *, base_dir: Path | None) -> dict[str, Any]:
     problems = wica_problems(data)
     if problems:
         raise ConfigError(problems[0][1])
-    return {
+    parsed: dict[str, Any] = {
         "agent": AgentConfig(**_parse_agent_block(data["agent"], base_dir=base_dir))
     }
+    if "thinker" in data:
+        parsed["thinker"] = ThinkerConfig(
+            **_parse_thinker_block(data["thinker"], base_dir=base_dir)
+        )
+    return parsed
 
 
 def resolve_api_key(
@@ -653,5 +807,6 @@ def resolve_api_key(
         return None
     key = (secrets or {}).get(variable) or os.environ.get(variable)
     if not key:
-        raise MissingSecretError(variable)
+        label = "Thinker" if isinstance(config, ThinkerConfig) else "Agent"
+        raise MissingSecretError(variable, label=label)
     return key

@@ -1179,3 +1179,45 @@ def test_render_full_prompt_leaves_out_entries_whose_serializer_returns_empty(
     assert 'key="hidden"' in prompt
     assert "value=now" in prompt
     assert prompt.count("<entry ") == 3
+
+
+# --- audience and keep_if_busy (specs/world.md; specs/talker-thinker.md) ---------------------
+
+
+def test_get_prompt_snapshot_with_an_audience_keeps_shared_entries_and_that_agents(
+    world: World,
+):
+    world.register("shared", str, serialize_fn=identity_serialize)
+    world.register(
+        "for_thinker", str, serialize_fn=identity_serialize, audience="thinker"
+    )
+    world.register("for_agent", str, serialize_fn=identity_serialize, audience="agent")
+
+    def keys(audience: str | None) -> list[str]:
+        return [e.key for e, _ in world.get_prompt_snapshot(audience=audience)]
+
+    assert keys("thinker") == ["shared", "for_thinker"]
+    assert keys("agent") == ["shared", "for_agent"]
+    # Without an audience, every entry: what a caller saw before audiences existed.
+    assert keys(None) == ["shared", "for_thinker", "for_agent"]
+
+
+def test_audience_and_keep_if_busy_are_carried_on_every_version(world: World):
+    world.register(
+        "k",
+        str,
+        serialize_fn=identity_serialize,
+        audience="thinker",
+        keep_if_busy=True,
+    )
+    world.update("k", "a")
+    world.update("k", "b")
+
+    entry = world.get_entry("k")
+    assert (entry.audience, entry.keep_if_busy) == ("thinker", True)
+    snapshot_entry, config = world.get_prompt_snapshot(audience="thinker")[0]
+    assert (snapshot_entry.audience, snapshot_entry.keep_if_busy) == ("thinker", True)
+    assert (config.audience, config.keep_if_busy) == ("thinker", True)
+    world.register("plain", str, serialize_fn=identity_serialize)
+    plain = world.get_entry("plain")
+    assert (plain.audience, plain.keep_if_busy) == (None, False)

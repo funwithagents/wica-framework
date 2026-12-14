@@ -4,6 +4,7 @@ import asyncio
 import base64
 import contextvars
 import copy
+import dataclasses
 import inspect
 import json
 import math
@@ -36,11 +37,12 @@ from pydantic import Field, create_model
 from opentelemetry import context as otel_context
 from opentelemetry import trace as otel_trace
 
-from wica.command import Command
+from wica.command import _CURRENT_CALL_ID, Command
 from wica.config import (
     AgentConfig,
     OPENAI_CHAT_COMPLETIONS_COMPATIBLE,
     ConfigError,
+    ThinkerConfig,
     import_provider,
     resolve_api_key,
 )
@@ -103,6 +105,16 @@ class CommandExecution:
     state: Literal["running", "complete", "failed", "cancelled"]
     result: str | None = None
     error: str | None = None
+    # The agent that issued it ("agent", or "thinker" in a pair); a partial result written while
+    # running (an ask_thinker request's progress); whether *this* version wakes its agent although
+    # still running (a partial answer the thinker asks to be told); and who stopped it and why,
+    # when that was not its own agent. Defaulted: a single Agent's entries are unchanged. See
+    # specs/commands.md ("CommandExecution value model") and specs/talker-thinker.md.
+    agent: str = "agent"
+    progress: str | None = None
+    wake: bool = False
+    stopped_by: str | None = None
+    stop_reason: str | None = None
 
     def is_terminal(self) -> bool:
         return self.state != "running"
@@ -192,13 +204,45 @@ def _serialize_command_execution(
     call = f"{value.name}({_format_args(value.args)})"
     if value.state == "running":
         text = f"Calling {call}… (still running — not finished)"
+        if value.progress:
+            text += f"\nProgress so far: {value.progress}"
     elif value.state == "complete":
         text = f"Called {call} → {value.result}"
     elif value.state == "failed":
         text = f"Called {call} → failed: {value.error}"
+    elif value.stopped_by is not None:
+        text = f"Called {call} → cancelled by the {_role(value.stopped_by)}: {value.stop_reason}"
     else:
         text = f"Called {call} → cancelled"
     return [TextPart(text)]
+
+
+# The role an agent's name stands for in what another agent reads: the talker is named "agent"
+# (specs/talker-thinker.md, "Names and modules").
+_ROLES = {"agent": "talker"}
+
+
+def _role(name: str) -> str:
+    return _ROLES.get(name, name)
+
+
+def _owned_by_other(
+    serialize_fn: Callable[[Any, Any], Content], owner: str
+) -> Callable[[Any, Any], Content]:
+    """A Command entry's serializer, as an agent other than its owner reads it: the body opens with
+    whose it is ("The talker's: …"). See specs/commands.md ("In a pair")."""
+
+    def serialize(value: Any, previous: Any) -> Content:
+        body = serialize_fn(value, previous)
+        if not body:
+            return body
+        prefix = f"The {_role(owner)}'s: "
+        first = body[0]
+        if isinstance(first, TextPart):
+            return [TextPart(prefix + first.text), *body[1:]]
+        return [TextPart(prefix), *body]
+
+    return serialize
 
 
 def _serialize_output_execution(
@@ -223,6 +267,8 @@ def _serialize_output_execution(
         body = f"{head} — delivered{result}."
     elif value.state == "failed":
         body = f"{head} — failed: {value.error}"
+    elif value.stopped_by is not None:
+        body = f"{head} — cut off by the {_role(value.stopped_by)}: {value.stop_reason}"
     elif text:
         body = f"{head} — cut off there, the rest was not delivered."
     else:
@@ -312,6 +358,8 @@ class _ReactionBuilder:
     first_content_at: datetime | None = None
     # Attempts rejected because their text was garbled (see specs/agent.md, "Garbled text").
     garbled_attempts: int = 0
+    # The <next> note the accepted response wrote (ReactionTrace.next_note).
+    next_note: str | None = None
 
 
 def _span_ids(span: otel_trace.Span) -> tuple[str | None, str | None]:
@@ -871,6 +919,19 @@ class _OutputSession:
     private_garbled: bool = False
 
 
+class CallIds:
+    """The sequence call ids are minted from (`c1`, `c2`, …): one per Agent, or one per `Wica`
+    shared by a talker and a thinker, so `agent:command:c<n>` is unique across both. See
+    specs/commands.md ("Command execution as a World entry")."""
+
+    def __init__(self) -> None:
+        self._last = 0
+
+    def next(self) -> int:
+        self._last += 1
+        return self._last
+
+
 def _command_ack(call_id: str) -> str:
     """The stringified outcome carried by a Command's tool_result. It is a fixed *pointer*, not the
     result: a tool_result is pinned immediately after its tool_use (a tool_use can't be left
@@ -927,7 +988,8 @@ def _resolve_history_budget(
             else ""
         )
         raise ConfigError(
-            "agent: 'history_budget' needs a known context window, and the model profile for "
+            f"{'thinker' if isinstance(config, ThinkerConfig) else 'agent'}: 'history_budget' "
+            "needs a known context window, and the model profile for "
             f"{config.provider}/{config.model} has no max_input_tokens — set 'context_window'"
             + hint
         )
@@ -1029,7 +1091,36 @@ class Agent:
         coalesce_window: float = 0.2,
         model: BaseChatModel | None = None,
         secrets: Mapping[str, str] | None = None,
+        name: str = "agent",
+        wakes_on_shared: bool = True,
+        keep_triggers_when_busy: bool = False,
+        call_ids: CallIds | None = None,
     ) -> None:
+        # Two agents on one World (specs/agent.md, "Two agents on one World"): the Agent's name
+        # (the audience it observes and owns), whether a shared entry wakes it, whether it keeps
+        # every trigger arriving during a step for one follow-up step, and the call-id sequence it
+        # mints from (shared in a pair). All defaulted: a single Agent behaves as before.
+        self._name = name
+        self._wakes_on_shared = wakes_on_shared
+        self._keep_triggers_when_busy = keep_triggers_when_busy
+        self._call_ids = call_ids if call_ids is not None else CallIds()
+        # The audience of the entries this Agent registers for itself: none for the talker (its
+        # Command entries are shared), its own name otherwise.
+        self._own_audience: str | None = None if name == "agent" else name
+        # Triggers kept while a step runs (the mark): one follow-up step runs when it ends.
+        self._kept: list[_PendingTrigger] = []
+        # Internal wiring for a pair, never instrumentation: callbacks run right after a step's
+        # Observation is captured (they may change World state), callbacks run when what the Agent
+        # exposes about itself changes, the WICA prompt section, names reserved in a pair, why
+        # set_output_command is refused (the thinker's), and the stops in flight (key -> who, why).
+        self._after_observation: list[Callable[[ObservationRecord], None]] = [
+            self._clear_shown_next_note
+        ]
+        self._change_hooks: list[Callable[[], None]] = []
+        self._wica_section = ""
+        self._reserved_in_pair: frozenset[str] = frozenset()
+        self._no_output_reason: str | None = None
+        self._stops: dict[str, tuple[str, str]] = {}
         # Config-driven construction *is* the constructor — resolution happens here, at build. The
         # config holds api_key_env verbatim, resolved inside build_chat_model against `secrets`,
         # then the environment, so an unset key env var surfaces here, not at config load. See
@@ -1180,8 +1271,6 @@ class Agent:
         # call_id -> (the running version's timestamp, the reaction that issued it), consumed by
         # _emit_command_ended when the terminal write lands. See specs/instrumentation.md.
         self._command_started: dict[str, tuple[datetime, int]] = {}
-        # The last number _mint_call_id handed out; never reset, so a restart keeps ids unique.
-        self._call_counter = 0
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
         # Every task the Agent creates, including trigger shims, reasoning batches, and Commands.
         # stop() cancels this complete set. An off-loop caller also drains cancellation before an
@@ -1200,6 +1289,12 @@ class Agent:
         not among them (it is not a tool; see ``output_command_name``). Live view, not a
         snapshot. See specs/agent.md ("Commands")."""
         return MappingProxyType(self._commands)
+
+    @property
+    def name(self) -> str:
+        """The Agent's name: ``"agent"``, or ``"thinker"`` for a thinker. See specs/agent.md
+        ("Two agents on one World")."""
+        return self._name
 
     @property
     def output_command_name(self) -> str | None:
@@ -1245,6 +1340,7 @@ class Agent:
         specs/agent.md ("The persona")."""
         self._persona = text
         self.system_prompt = self._compose_system_prompt()
+        self._changed()
 
     @property
     def persona_prompt(self) -> str:
@@ -1262,6 +1358,7 @@ class Agent:
             raise ValueError(f"prompt section {name!r} is already added")
         self._prompt_sections[name] = text
         self.system_prompt = self._compose_system_prompt()
+        self._changed()
 
     def update_prompt_section(self, name: str, text: str) -> None:
         """Replace a prompt section's text, keeping its place; an unknown name raises
@@ -1270,6 +1367,7 @@ class Agent:
             raise ValueError(f"no prompt section named {name!r}")
         self._prompt_sections[name] = text
         self.system_prompt = self._compose_system_prompt()
+        self._changed()
 
     def remove_prompt_section(self, name: str) -> None:
         """Remove a prompt section by name; an unknown name raises ``ValueError``. The prompt is
@@ -1278,6 +1376,7 @@ class Agent:
             raise ValueError(f"no prompt section named {name!r}")
         del self._prompt_sections[name]
         self.system_prompt = self._compose_system_prompt()
+        self._changed()
 
     @property
     def prompt_sections(self) -> Mapping[str, str]:
@@ -1332,9 +1431,12 @@ class Agent:
         return persona + primer
 
     def _persona_with_sections(self) -> str:
-        """The persona, then each non-blank prompt section, one blank line between them; the
-        persona alone, verbatim, when there is no section; "" when neither is set."""
+        """The persona, then each non-blank prompt section, then the WICA section a pair adds,
+        one blank line between them; the persona alone, verbatim, when there is no section; ""
+        when neither is set."""
         sections = [t.strip("\n") for t in self._prompt_sections.values() if t.strip()]
+        if self._wica_section.strip():
+            sections.append(self._wica_section.strip("\n"))
         if not sections:
             return self._persona
         persona = self._persona.rstrip("\n")
@@ -1366,12 +1468,14 @@ class Agent:
         replaced Command that is still running finishes normally."""
         command: Command | None = None
         signature: OutputSignature | None = None
+        if fn is not None and self._no_output_reason is not None:
+            raise ValueError(self._no_output_reason)
         if fn is not None:
             command = fn if isinstance(fn, Command) else Command(fn)
-            if command.name in _RESERVED_COMMAND_NAMES:
+            if command.name in self._reserved_names():
                 raise ValueError(
                     f"output command may not be named {command.name!r}: "
-                    f"{sorted(_RESERVED_COMMAND_NAMES)} are reserved by WICA"
+                    f"{sorted(self._reserved_names())} are reserved by WICA"
                 )
             if command.name in self._commands:
                 raise ValueError(f"command name {command.name!r} is already registered")
@@ -1409,6 +1513,7 @@ class Agent:
         self.system_prompt = self._compose_system_prompt()
         if self._started:
             self._rebind_model()
+        self._changed()
         _logger.debug(
             "output command set to %r%s",
             self._output_command_name,
@@ -1435,7 +1540,7 @@ class Agent:
         ``next``, ``cancel_command``), or the output Command's name raises ``ValueError``. See
         specs/commands.md ("Names are unique and three are reserved")."""
         command = fn if isinstance(fn, Command) else Command(fn)
-        if command.name in _RESERVED_COMMAND_NAMES:
+        if command.name in self._reserved_names():
             raise ValueError(f"command name {command.name!r} is reserved by WICA")
         if command.name == self._output_command_name:
             raise ValueError(
@@ -1444,6 +1549,7 @@ class Agent:
         if command.name in self._commands:
             raise ValueError(f"command {command.name!r} is already registered")
         self._attach_command(command)
+        self._changed()
 
     def unregister_command(self, name: str) -> None:
         """Remove a registered application Command by name and rebind the model without it. A
@@ -1452,13 +1558,102 @@ class Agent:
         response whose step was bound to the Command; the next step's model is bound without it,
         and a call to it from there on is an unknown Command. The name may be registered again.
         See specs/commands.md ("Removing a Command")."""
-        if name in _RESERVED_COMMAND_NAMES:
+        if name in self._reserved_names():
             raise ValueError(f"command name {name!r} is reserved by WICA")
         if name not in self._commands:
             raise ValueError(f"no command named {name!r} is registered")
         del self._commands[name]
         self._rebind_model()
+        self._changed()
         _logger.debug("unregistered command %r", name)
+
+    # -- In a pair: internal wiring for talker.py / thinker.py -----------------------------------
+    # See specs/agent.md ("Two agents on one World") and specs/talker-thinker.md.
+
+    def _reserved_names(self) -> frozenset[str]:
+        return _RESERVED_COMMAND_NAMES | self._reserved_in_pair
+
+    def _add_builtin(self, command: Command) -> None:
+        """Attach a built-in operation of a pair and reserve its name on this Agent."""
+        if command.name in self._commands or command.name == self._output_command_name:
+            raise ValueError(f"command name {command.name!r} is already registered")
+        self._reserved_in_pair = self._reserved_in_pair | {command.name}
+        self._attach_command(command)
+
+    def _add_after_observation_hook(
+        self, hook: Callable[[ObservationRecord], None]
+    ) -> None:
+        self._after_observation.append(hook)
+
+    def _add_change_hook(self, hook: Callable[[], None]) -> None:
+        self._change_hooks.append(hook)
+
+    def _changed(self) -> None:
+        for hook in list(self._change_hooks):
+            try:
+                hook()
+            except Exception:
+                _logger.exception("agent change hook raised")
+
+    def _set_wica_section(self, text: str) -> None:
+        """Set the section WICA writes into this Agent's prompt (after the application's
+        sections, before the primer; never among prompt_sections)."""
+        if text == self._wica_section:
+            return
+        self._wica_section = text
+        self.system_prompt = self._compose_system_prompt()
+
+    def _refuse_output(self, reason: str) -> None:
+        """set_output_command raises ValueError(reason) from now on (the thinker's)."""
+        self._no_output_reason = reason
+
+    def _application_commands(self) -> list[Command]:
+        """The Commands the application registered, without WICA's own."""
+        return [
+            c for c in self._commands.values() if c.name not in self._reserved_names()
+        ]
+
+    def _stop_execution(
+        self, call_id: str, *, output: bool, by: str, reason: str
+    ) -> str | None:
+        """Stop one of this Agent's running outputs (`output=True`, with the outputs of the same
+        response still waiting behind it) or Commands, recording who stopped it and why. Loop
+        thread only. Returns None once stopped, else why nothing was done. See
+        specs/talker-thinker.md ("Built-in operations")."""
+        call_id = call_id.removeprefix(_COMMAND_KEY_PREFIX)
+        key = f"{_COMMAND_KEY_PREFIX}{call_id}"
+        task = self._running_tasks.get(key)
+        if task is None or task.done():
+            try:
+                value = self._world.get(key)
+            except KeyError:
+                return f"no execution {call_id} is known"
+            if isinstance(value, CommandExecution) and value.agent != self._name:
+                return f"{call_id} is not the {_role(self._name)}'s"
+            if isinstance(value, CommandExecution):
+                return f"{call_id} is over ({value.state})"
+            return f"{call_id} is not an execution"
+        is_output = key in self._output_wake
+        if output and not is_output:
+            return f"{call_id} is a Command, not an output: use stop_talker_command"
+        if not output and is_output:
+            return f"{call_id} is an output, not a Command: use stop_talker_output"
+        targets = [key]
+        session = self._output_sessions.get(key) if is_output else None
+        if session is not None:
+            index = next(i for i, p in enumerate(session.parts) if p.key == key)
+            targets += [
+                p.key
+                for p in session.parts[index + 1 :]
+                if p.key in self._running_tasks
+            ]
+        for target in targets:
+            self._stops[target] = (by, reason)
+            if target in self._output_wake:
+                self._output_wake[target] = False
+            self._running_tasks[target].cancel()
+        _logger.debug("%s stopped by %s: %s", ", ".join(targets), by, reason)
+        return None
 
     def _attach_command(self, command: Command) -> None:
         """Store the Command and rebind the model to the full current tool set."""
@@ -1551,6 +1746,7 @@ class Agent:
     def _cancel_all_tasks_on_loop(self) -> list[asyncio.Task[Any]]:
         """Cancel all work belonging to the current running cycle (loop thread only)."""
         self._cancel_window()
+        self._kept.clear()  # the mark is dropped
         tasks = list(self._owned_tasks)
         for task in tasks:
             task.cancel()
@@ -1612,6 +1808,17 @@ class Agent:
         call_id = call_id.removeprefix(_COMMAND_KEY_PREFIX)
         if self._cancel_command_on_loop(call_id):
             return f"cancelling {call_id}"
+        try:
+            value = self._world.get(f"{_COMMAND_KEY_PREFIX}{call_id}")
+        except KeyError:
+            value = None
+        if isinstance(value, CommandExecution) and value.agent != self._name:
+            # In a pair: the other agent's execution is never cancelled from here. See
+            # specs/talker-thinker.md ("Command ownership and keys").
+            return (
+                f"{call_id} is the {_role(value.agent)}'s, not yours: {_CANCEL_COMMAND_NAME} "
+                "only cancels your own Commands"
+            )
         return (
             f"{call_id} is not a running command (it already finished or never existed)"
         )
@@ -1625,7 +1832,21 @@ class Agent:
         # create_task inherits the current context), so capturing it here for the window batch is
         # all that's needed for propagation (see specs/instrumentation.md "Layer 2").
         arrived_at = now()
+        if entry.audience is not None and entry.audience != self._name:
+            return  # another agent's entry: it wakes that agent only
+        if entry.audience is None and not self._wakes_on_shared:
+            return  # a shared entry wakes the talker only (specs/talker-thinker.md)
         _logger.debug("trigger received: %s", _describe_entry(entry))
+        if self._busy and (self._keep_triggers_when_busy or entry.keep_if_busy):
+            # The mark: kept for one follow-up step once this one ends, never reported dropped.
+            # See specs/agent.md ("Concurrency and long-running Commands in v1").
+            _logger.debug(
+                "keeping trigger (%s) for a follow-up step", _describe_entry(entry)
+            )
+            self._kept.append(
+                _PendingTrigger(entry, arrived_at, contextvars.copy_context())
+            )
+            return
         if self._busy:
             _logger.info(
                 "dropping trigger (%s) — a call is already in flight",
@@ -1697,6 +1918,7 @@ class Agent:
             attributes={
                 "wica.reaction_id": self._reaction_counter,
                 "wica.trigger_count": len(batch),
+                "wica.agent": self._name,
             },
         )
         builder = _ReactionBuilder(
@@ -1763,8 +1985,18 @@ class Agent:
                     first_content_at=builder.first_content_at,
                     first_output_at=builder.first_output_at,
                     garbled_attempts=builder.garbled_attempts,
+                    agent=self._name,
+                    next_note=builder.next_note,
                 )
             )
+            if self._kept and self._started:
+                # The mark is set: one follow-up step, whatever this step's outcome, observing the
+                # World as it is now; its triggers are the kept ones.
+                kept, self._kept = self._kept, []
+                self._window_batch.extend(kept)
+                if self._window_opened_at is None:
+                    self._window_opened_at = kept[0].arrived_at
+                self._flush_window()
 
     async def _run_step(
         self, batch: list[WorldEntry], builder: _ReactionBuilder
@@ -1789,12 +2021,12 @@ class Agent:
             self._next_chain = (
                 0  # something other than the Agent's own output woke this step
             )
-        self._append_observation()
-        if (
-            self._next_note is not None
-            and self._next_note_reaction < builder.reaction_id
-        ):
-            self._clear_next_note()  # this step's observation has shown it
+        observation = self._append_observation()
+        for hook in list(self._after_observation):
+            try:
+                hook(observation)
+            except Exception:
+                _logger.exception("after-observation hook raised")
         messages = self._render_messages()
         # Instrumentation is observation-only: subscribers receive a defensive copy, never the
         # message list subsequently handed to the model.
@@ -2325,6 +2557,7 @@ class Agent:
         self._world.register(
             key,
             CommandExecution,
+            audience=self._own_audience,
             # In tool mode the output is a tool call, and its entry says so.
             serialize_fn=(
                 _serialize_command_execution
@@ -2347,7 +2580,10 @@ class Agent:
         self._world.update(
             key,
             CommandExecution(
-                name=command.name, args={**kept, "text": ""}, state="running"
+                name=command.name,
+                args={**kept, "text": ""},
+                state="running",
+                agent=self._name,
             ),
         )
         started_at = self._world.get_entry(key).current.timestamp
@@ -2358,7 +2594,11 @@ class Agent:
         span = tracer().start_span(
             "wica.agent.command",
             context=otel_trace.set_span_in_context(builder.span),
-            attributes={"wica.command.name": command.name, "wica.call_id": call_id},
+            attributes={
+                "wica.command.name": command.name,
+                "wica.call_id": call_id,
+                "wica.agent": self._name,
+            },
         )
         task = self._track_task(
             self._run_output(session, part, span, session.last_task)
@@ -2393,7 +2633,9 @@ class Agent:
         if part.key in self._running_tasks:
             self._world.update(
                 part.key,
-                CommandExecution(name=command.name, args=published, state="running"),
+                CommandExecution(
+                    name=command.name, args=published, state="running", agent=self._name
+                ),
             )
         self.on_command.emit(
             CommandIssued(
@@ -2450,6 +2692,7 @@ class Agent:
         notes = command is not None and self._max_next_steps != 0
         if notes and parsed.note is not None:
             self._set_next_note(parsed.note, builder.reaction_id)
+            builder.next_note = parsed.note
         if command is None:
             return
         for part in session.parts:
@@ -2457,7 +2700,9 @@ class Agent:
             if part.key in self._running_tasks:
                 self._world.update(
                     part.key,
-                    CommandExecution(name=command.name, args=args, state="running"),
+                    CommandExecution(
+                        name=command.name, args=args, state="running", agent=self._name
+                    ),
                 )
             self.on_command.emit(
                 CommandIssued(
@@ -2472,8 +2717,25 @@ class Agent:
         self._next_note = note
         self._next_note_reaction = reaction_id
         if not self._world.is_registered(_NEXT_NOTE_KEY):
-            self._world.register(_NEXT_NOTE_KEY, str, serialize_fn=_serialize_next_note)
+            # Its own one-shot entry: cleared at its next step, often before another agent
+            # could read it (the thinker reads the plan as Planned instead).
+            self._world.register(
+                _NEXT_NOTE_KEY,
+                str,
+                serialize_fn=_serialize_next_note,
+                audience=self._name,
+            )
         self._world.update(_NEXT_NOTE_KEY, note)
+
+    def _clear_shown_next_note(self, observation: ObservationRecord) -> None:
+        """After-observation hook: a note shown by this step's Observation is cleared."""
+        reaction = self._current_reaction
+        if (
+            self._next_note is not None
+            and reaction is not None
+            and self._next_note_reaction < reaction.reaction_id
+        ):
+            self._clear_next_note()  # this step's observation has shown it
 
     def _clear_next_note(self) -> None:
         """A note is used once: the step that follows it has observed it."""
@@ -2631,8 +2893,7 @@ class Agent:
         model copying a long opaque id back into cancel_command garbles it (Claude Haiku dropped
         the `toolu_` prefix). See specs/commands.md ("Command execution as a World entry")."""
         while True:
-            self._call_counter += 1
-            call_id = f"c{self._call_counter}"
+            call_id = f"c{self._call_ids.next()}"
             if not self._world.is_registered(f"{_COMMAND_KEY_PREFIX}{call_id}"):
                 return call_id
 
@@ -2666,7 +2927,12 @@ class Agent:
             serialize_fn=_serialize_command_execution,
             include_in_prompt=True,
             triggers_llm_call=triggers_llm_call,
-            trigger_condition_fn=lambda old, new: new is not None and new.is_terminal(),
+            # Terminal, or an update that asks to wake (only a request's partial answer does).
+            trigger_condition_fn=lambda old, new: (
+                new is not None and (new.is_terminal() or new.wake)
+            ),
+            audience=self._own_audience,
+            keep_if_busy=command.keep_if_busy if command is not None else False,
         )
         # Emit once the entry exists and before its first value lands, so a subscriber can
         # add_listener(key) here and see running -> terminal. A tool call's arguments arrive
@@ -2676,7 +2942,10 @@ class Agent:
         # itself. See specs/agent.md ("Instrumentation").
         self.on_command_started.emit(CommandIssued(name, copy.deepcopy(args), call_id))
         self.on_command.emit(CommandIssued(name, copy.deepcopy(args), call_id))
-        self._world.update(key, CommandExecution(name=name, args=args, state="running"))
+        self._world.update(
+            key,
+            CommandExecution(name=name, args=args, state="running", agent=self._name),
+        )
         started_at = self._world.get_entry(key).current.timestamp
         reaction_id = (
             self._current_reaction.reaction_id if self._current_reaction else 0
@@ -2687,7 +2956,11 @@ class Agent:
         # specs/instrumentation.md ("Layer 2").
         span = tracer().start_span(
             "wica.agent.command",
-            attributes={"wica.command.name": name, "wica.call_id": call_id},
+            attributes={
+                "wica.command.name": name,
+                "wica.call_id": call_id,
+                "wica.agent": self._name,
+            },
         )
         task = self._track_task(
             self._run_command(key, call_id, name, args, command, span)
@@ -2718,6 +2991,8 @@ class Agent:
                     # Fail the entry with a readable error rather than the bare KeyError repr
                     # ("'ghost'").
                     raise LookupError(f"unknown command {name!r}")
+                # The Command can read its own call id (wica.command.current_call_id).
+                _CURRENT_CALL_ID.set(call_id)
                 result = await command.tool.ainvoke(args)
             except asyncio.CancelledError:
                 _logger.debug("command %s [call_id=%s] cancelled", name, call_id)
@@ -2771,7 +3046,27 @@ class Agent:
         log and drop it rather than raise into the task. Returns whether the write happened — the
         caller uses this to decide whether to emit on_command_ended: if the World is stopped, the
         entry's current version is still `running`, so there's no terminal timestamp to report.
-        See specs/wica.md ("Lifecycle")."""
+        See specs/wica.md ("Lifecycle").
+
+        The terminal value keeps what the running one carried (its progress) and names this
+        Agent; a stopped execution records who stopped it and why."""
+        try:
+            current = self._world.get(key)
+        except KeyError:
+            current = None
+        stop = self._stops.pop(key, None)
+        execution = dataclasses.replace(
+            execution,
+            agent=self._name,
+            progress=current.progress
+            if isinstance(current, CommandExecution)
+            else execution.progress,
+            wake=False,
+        )
+        if stop is not None and execution.state == "cancelled":
+            execution = dataclasses.replace(
+                execution, stopped_by=stop[0], stop_reason=stop[1]
+            )
         try:
             self._world.update(key, execution)
         except RuntimeError:
@@ -2820,21 +3115,29 @@ class Agent:
                 state=state,
                 is_output=is_output,
                 triggers_step=triggers_step,
+                agent=self._name,
             )
         )
 
-    def _append_observation(self) -> None:
-        snapshot = self._world.get_prompt_snapshot()
-        observed = [
-            ObservedEntry(
-                entry=entry,
-                serialize_fn=config.serialize_fn,
-                archival_serialize_fn=config.archival_serialize_fn
-                or config.serialize_fn,
+    def _append_observation(self) -> ObservationRecord:
+        snapshot = self._world.get_prompt_snapshot(audience=self._name)
+        observed = []
+        for entry, config in snapshot:
+            serialize_fn = config.serialize_fn
+            archival_fn = config.archival_serialize_fn or config.serialize_fn
+            owner = self._other_owner(entry)
+            if owner is not None:
+                serialize_fn = _owned_by_other(serialize_fn, owner)
+                archival_fn = _owned_by_other(archival_fn, owner)
+            observed.append(
+                ObservedEntry(
+                    entry=entry,
+                    serialize_fn=serialize_fn,
+                    archival_serialize_fn=archival_fn,
+                )
             )
-            for entry, config in snapshot
-        ]
-        self._history.append(ObservationRecord(observed))
+        record = ObservationRecord(observed)
+        self._history.append(record)
         self._apply_history_window()
         # This snapshot has now captured every terminal command entry's outcome (they render from
         # it in _render_messages), so retire them all here — not just the one that fired. This is
@@ -2846,6 +3149,18 @@ class Agent:
             if self._is_terminal_command(item.entry):
                 _logger.debug("retiring completed command entry %r", item.entry.key)
                 self._cleanup_command_entry(item.entry.key)
+        return record
+
+    def _other_owner(self, entry: WorldEntry) -> str | None:
+        """The agent a Command entry belongs to when it is not this one, else None."""
+        value = entry.current.value
+        if (
+            entry.key.startswith(_COMMAND_KEY_PREFIX)
+            and isinstance(value, CommandExecution)
+            and value.agent != self._name
+        ):
+            return value.agent
+        return None
 
     def _apply_history_window(self) -> None:
         """Cut the oldest reactions once history holds 2X of them, keeping the newest X (the

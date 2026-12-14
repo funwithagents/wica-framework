@@ -127,3 +127,78 @@ def test_a_command_can_be_built_from_a_function_taking_an_output_stream():
     assert command.name == "say"
     assert command.callable is say
     assert command.description == "Speak out loud."
+
+
+# --- keep_if_busy and the current call id (specs/commands.md) ---------------------------------
+
+
+def test_keep_if_busy_is_off_by_default_and_set_when_asked() -> None:
+    def ping() -> str:
+        """Ping."""
+        return "pong"
+
+    assert Command(ping).keep_if_busy is False
+    assert Command(ping, keep_if_busy=True).keep_if_busy is True
+
+
+def test_current_call_id_is_none_outside_a_command_and_set_inside_one() -> None:
+    import asyncio
+    import threading
+    import time
+
+    from wica.agent import Agent
+    from wica.command import current_call_id
+    from wica.config import AgentConfig
+    from wica.fake_model import FakeChatModel
+    from wica.world import World
+
+    assert current_call_id() is None
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        world = World(loop)
+        world.start()
+        model = FakeChatModel(
+            script=[
+                {"tool_calls": [{"name": "who_am_i", "args": {}}]},
+                {"tool_calls": [{"name": "who_am_i_sync", "args": {}}]},
+            ],
+            default={"text": "<noop/>"},
+            delay_s=0,
+        )
+        agent = Agent(
+            AgentConfig(provider="fake", model="m"), world=world, loop=loop, model=model
+        )
+        seen: list[str | None] = []
+
+        async def who_am_i() -> str:
+            """Return my call id."""
+            seen.append(current_call_id())
+            return "ok"
+
+        def who_am_i_sync() -> str:
+            """Return my call id, from a thread."""
+            seen.append(current_call_id())
+            return "ok"
+
+        agent.register_command(who_am_i)
+        agent.register_command(who_am_i_sync)
+        world.register(
+            "input",
+            str,
+            serialize_fn=lambda v, p: [],
+            triggers_llm_call=True,
+        )
+        agent.start()
+        world.update("input", "go")
+        deadline = time.monotonic() + 3
+        while len(seen) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert seen == ["c1", "c2"]
+        agent.stop()
+        world.stop()
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=2)
+        loop.close()

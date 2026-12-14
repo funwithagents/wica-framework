@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from collections.abc import Callable, Mapping
 from typing import Any
 
 from langchain_core.messages import BaseMessage
 
-from wica.agent import Agent, CommandIssued
+from wica.agent import Agent, CallIds, CommandIssued
 from wica.command import Command
 from wica.config import WicaConfig
 from wica.events import Event
@@ -16,6 +17,12 @@ from wica.instrumentation import CommandTrace, ReactionTrace
 from wica.world import World, WorldEntry
 
 __all__ = ["Wica"]
+
+_logger = logging.getLogger(__name__)
+
+# The talker's name ("agent", for compatibility) and the thinker's. See specs/talker-thinker.md.
+_TALKER = "agent"
+_THINKER = "thinker"
 
 
 class Wica:
@@ -37,6 +44,7 @@ class Wica:
         owns_loop: bool,
         world: World,
         agent: Agent,
+        thinker: Agent | None = None,
     ) -> None:
         self._loop = loop
         self._owns_loop = owns_loop
@@ -49,6 +57,10 @@ class Wica:
         # Borrowed references, valid only for the life of this Wica (see specs/wica.md).
         self.world = world
         self.agent = agent
+        # The thinker, with a `thinker` block; else None. Its own Events are reached on it
+        # (`wica.thinker.on_*`); the on_agent_* Events below stay the talker's. See
+        # specs/talker-thinker.md ("The facade").
+        self.thinker = thinker
         # Surface the World's and Agent's Events directly — the *same* objects, no adapters or emit
         # shims. Subscribing on Wica is subscribing on the underlying World/Agent; Event.emit's
         # per-subscriber isolation guards each. See specs/wica.md ("Events are surfaced, not
@@ -100,19 +112,46 @@ class Wica:
             loop = asyncio.new_event_loop()
         try:
             world = World(loop)
+            # One call-id sequence for the whole Wica: shared by the thinker when there is one.
+            call_ids = CallIds()
             agent = Agent(
                 config.agent,
                 world=world,
                 loop=loop,
                 coalesce_window=coalesce_window,
                 secrets=secrets,
+                call_ids=call_ids,
             )
+            thinker: Agent | None = None
+            if config.thinker is not None:
+                from wica.talker import connect
+
+                thinker = Agent(
+                    config.thinker,
+                    world=world,
+                    loop=loop,
+                    coalesce_window=coalesce_window,
+                    secrets=secrets,
+                    name=_THINKER,
+                    wakes_on_shared=False,
+                    keep_triggers_when_busy=True,
+                    call_ids=call_ids,
+                )
+                connect(
+                    agent,
+                    thinker,
+                    world,
+                    wake_on=config.thinker.wake_on,
+                    request_timeout=config.thinker.request_timeout,
+                )
         except BaseException:
             # Construction failed before a Wica could be returned to own this resource.
             if owns_loop:
                 loop.close()
             raise
-        return cls(loop=loop, owns_loop=owns_loop, world=world, agent=agent)
+        return cls(
+            loop=loop, owns_loop=owns_loop, world=world, agent=agent, thinker=thinker
+        )
 
     @property
     def is_running(self) -> bool:
@@ -152,13 +191,19 @@ class Wica:
                 self._loop_thread.start()
             try:
                 self.world.start()
+                # The listener before the producer: no talker reaction ends unheard.
+                if self.thinker is not None:
+                    self.thinker.start()
                 self.agent.start()
             except BaseException:
                 self.agent.stop()
+                if self.thinker is not None:
+                    self.thinker.stop()
                 self.world.stop()
                 self._stop_owned_loop_thread()
                 raise
             self._running = True
+            self._warn_unseen_audiences()
 
     def stop(self) -> None:
         """Pause the system: the Agent, then World, then the current owned loop thread.
@@ -172,6 +217,8 @@ class Wica:
             if not self._running:
                 return
             self.agent.stop()
+            if self.thinker is not None:
+                self.thinker.stop()
             self.world.stop()
             self._stop_owned_loop_thread()
             self._running = False
@@ -210,19 +257,54 @@ class Wica:
             self._loop_thread.join()
         self._loop_thread = None
 
-    def register_command(self, fn: Callable[..., Any] | Command) -> None:
-        """Register a Command — delegates verbatim to ``agent.register_command``. One argument, a
-        callable or a ``Command`` (override name/description via ``Command(fn, name=…, …)``). The one
-        command-side convenience mirrored onto ``Wica`` (see specs/wica.md, "Command registration is
-        delegated"). Command names are unique and ``noop``/``cancel_command`` are reserved: a
-        duplicate or reserved name raises ``ValueError`` (see specs/commands.md)."""
-        self.agent.register_command(fn)
+    def _warn_unseen_audiences(self) -> None:
+        """Log at WARNING each entry whose audience names no agent of this Wica: no agent would
+        ever see it. See specs/talker-thinker.md ("The facade")."""
+        names = {self.agent.name} | (
+            {self.thinker.name} if self.thinker is not None else set()
+        )
+        for key in self.world.keys():
+            try:
+                audience = self.world.get_entry(key).audience
+            except KeyError:
+                continue
+            if audience is not None and audience not in names:
+                _logger.warning(
+                    "World entry %r is for %r, which is not an agent of this Wica (%s): "
+                    "no agent will see it",
+                    key,
+                    audience,
+                    ", ".join(sorted(names)),
+                )
 
-    def unregister_command(self, name: str) -> None:
-        """Remove a registered Command by name — delegates to ``agent.unregister_command``. A call
-        already issued runs to its end; a reserved or unregistered name raises ``ValueError``
-        (see specs/commands.md, "Removing a Command")."""
-        self.agent.unregister_command(name)
+    def _agent_named(self, agent: str) -> Agent:
+        if agent == _TALKER:
+            return self.agent
+        if agent == _THINKER:
+            if self.thinker is None:
+                raise ValueError(
+                    "this Wica has no thinker: add a 'thinker' block to its config"
+                )
+            return self.thinker
+        raise ValueError(f"no agent named {agent!r}: 'agent' or 'thinker'")
+
+    def register_command(
+        self, fn: Callable[..., Any] | Command, *, agent: str = _TALKER
+    ) -> None:
+        """Register a Command — delegates verbatim to ``agent.register_command``, or with
+        ``agent="thinker"`` to the thinker's (a ``ValueError`` without a thinker). One argument, a
+        callable or a ``Command`` (override name/description via ``Command(fn, name=…, …)``). The
+        one command-side convenience mirrored onto ``Wica`` (see specs/wica.md, "Command
+        registration is delegated"). Command names are unique and ``noop``/``cancel_command`` are
+        reserved (in a pair, the built-in operations too): a duplicate or reserved name raises
+        ``ValueError`` (see specs/commands.md, specs/talker-thinker.md)."""
+        self._agent_named(agent).register_command(fn)
+
+    def unregister_command(self, name: str, *, agent: str = _TALKER) -> None:
+        """Remove a registered Command by name — delegates to ``agent.unregister_command`` (or the
+        thinker's, with ``agent="thinker"``). A call already issued runs to its end; a reserved or
+        unregistered name raises ``ValueError`` (see specs/commands.md, "Removing a Command")."""
+        self._agent_named(agent).unregister_command(name)
 
     def set_persona_prompt(self, text: str) -> None:
         """Set the persona, the text that opens the system prompt — delegates to

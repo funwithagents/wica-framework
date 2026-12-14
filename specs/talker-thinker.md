@@ -5,11 +5,19 @@ code:
   - src/wica/wica.py
   - src/wica/config.py
   - src/wica/setup.py
+  - src/wica/thinker.py
+  - src/wica/talker.py
+  - src/wica/command.py
+  - src/wica/instrumentation.py
 tests:
   - tests/test_agent.py
   - tests/test_world.py
   - tests/test_wica.py
   - tests/test_config.py
+  - tests/test_setup.py
+  - tests/test_thinker.py
+  - tests/test_talker.py
+  - tests-e2e/test_talker_thinker_fake.py
 ---
 
 # Talker and thinker: two agents on one World

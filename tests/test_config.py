@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ from wica.config import (
     MissingSecretError,
     WicaConfig,
     resolve_api_key,
+    ThinkerConfig,
+    wica_problems,
 )
 
 
@@ -859,3 +862,91 @@ def test_stream_output_rejects_anything_but_a_boolean(value: Any):
         AgentConfig.from_dict(_agent_dict(stream_output=value))
     with pytest.raises(ConfigError, match="stream_output"):
         AgentConfig(provider="fake", model="x", stream_output=value)
+
+
+# --- The thinker block (specs/config.md, "The `thinker` block") --------------------------------
+
+
+def _pair(**thinker: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {"provider": "anthropic", "model": "claude-sonnet-5-5"}
+    base.update(thinker)
+    return {
+        "agent": {"provider": "anthropic", "model": "claude-haiku-4-5"},
+        "thinker": {k: v for k, v in base.items() if v is not ...},
+    }
+
+
+def test_without_a_thinker_block_there_is_no_thinker() -> None:
+    assert WicaConfig.from_dict(_pair()).thinker is not None
+    assert (
+        WicaConfig.from_dict({"agent": {"provider": "fake", "model": "m"}}).thinker
+        is None
+    )
+
+
+def test_the_thinker_block_has_its_own_defaults() -> None:
+    thinker = WicaConfig.from_dict(_pair()).thinker
+    assert isinstance(thinker, ThinkerConfig)
+    assert (thinker.model_timeout, thinker.history_budget) == (20.0, 0.6)
+    assert (thinker.wake_on, thinker.request_timeout) == ("every_reaction", 30.0)
+    # The agent block keeps its own.
+    agent = WicaConfig.from_dict(_pair()).agent
+    assert (agent.model_timeout, agent.history_budget) == (10.0, None)
+
+
+def test_an_explicit_null_turns_the_thinker_budget_and_deadline_off() -> None:
+    thinker = WicaConfig.from_dict(
+        _pair(history_budget=None, model_timeout=None, request_timeout=5)
+    ).thinker
+    assert thinker is not None
+    assert (thinker.history_budget, thinker.model_timeout) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("thinker", "message"),
+    [
+        ({"wake_on": "never"}, "thinker: 'wake_on' must be one of"),
+        ({"bogus": 1}, "thinker: unknown key 'bogus'"),
+        ({"model": ...}, "thinker: missing required key 'model'"),
+        ({"request_timeout": 0}, "thinker: 'request_timeout'"),
+        (
+            {"request_timeout": 20},
+            "'request_timeout' (20 s) must be greater than 'model_timeout' (20 s)",
+        ),
+        (
+            {"request_timeout": 40, "model_timeout": 45},
+            "must be greater than 'model_timeout' (45 s)",
+        ),
+    ],
+)
+def test_a_bad_thinker_block_is_refused_at_its_path(
+    thinker: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        WicaConfig.from_dict(_pair(**thinker))
+    problems = wica_problems(_pair(**thinker))
+    assert problems and all(path.startswith("/thinker") for path, _ in problems)
+
+
+def test_a_thinker_constructed_directly_is_validated_the_same_way() -> None:
+    with pytest.raises(ConfigError, match="must be greater than 'model_timeout'"):
+        ThinkerConfig(provider="fake", model="m", request_timeout=10)
+    assert (
+        ThinkerConfig.from_dict(
+            {"provider": "fake", "model": "m", "wake_on": "request"}
+        ).wake_on
+        == "request"
+    )
+
+
+def test_a_missing_thinker_key_is_labelled_thinker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WICA_TEST_THINKER_KEY", raising=False)
+    thinker = ThinkerConfig(
+        provider="anthropic", model="m", api_key_env="WICA_TEST_THINKER_KEY"
+    )
+    with pytest.raises(MissingSecretError) as raised:
+        resolve_api_key(thinker)
+    assert raised.value.label == "Thinker"
+    assert str(raised.value).startswith("Thinker: no key under 'WICA_TEST_THINKER_KEY'")

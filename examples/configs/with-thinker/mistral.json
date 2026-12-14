@@ -1,0 +1,11 @@
+{
+  "agent": {
+    "provider": "mistral",
+    "model": "ministral-3b-latest"
+  },
+  "thinker": {
+    "provider": "mistral",
+    "model": "mistral-large-latest",
+    "context_window": 128000
+  }
+}
