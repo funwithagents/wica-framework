@@ -7,7 +7,7 @@ tests:
 
 # Config
 
-**Status:** Implemented
+**Status:** Updated
 
 ## Purpose
 
@@ -17,7 +17,7 @@ A **framework config** is the plain data used to start WICA — or at least an A
 
 ### Framework-level, not just agent-level
 
-The config is a **top-level framework object** with an `agent` field, not a bare `AgentConfig`. Its dictionary/JSON representation therefore has an `agent` block at the root. Today that is the only block, but nesting from the start means later concerns (World seeding, Command wiring, multiple agents) can be added as sibling fields without reshaping every existing representation. The top-level object is `WicaConfig`.
+The config is a **top-level framework object** with an `agent` field, not a bare `AgentConfig`. Its dictionary/JSON representation therefore has an `agent` block at the root. The optional `thinker` block (below) is its first sibling; nesting from the start means later concerns (World seeding, Command wiring) can be added the same way without reshaping every existing representation. The top-level object is `WicaConfig`.
 
 ```json
 {
@@ -44,6 +44,19 @@ The config is a **top-level framework object** with an `agent` field, not a bare
 | `stream_output` | `agent` | no (default `null`) | Boolean or `null`: whether an output is delivered while the response streams (`true`) or only once the whole response has passed the response guards (`false`, every response guarded, the first words waiting for the whole response); `null` for the output mode's default, streamed with the tag and held with the output Command as a tool call, where `true` is not supported yet (`set_output_command` raises) — see [agent.md](agent.md), "Output: tags in the model's text" |
 | `max_next_steps` | `agent` | no (default `1`) | Non-negative integer or `null`: how many steps in a row the model's `<next>` note may wake, when its output ends, before something other than the Agent's own output triggers a step — see [agent.md](agent.md), "Continuing after an output". Past it the note is still shown at the next step, but the end of the output wakes nothing. `0` turns the mechanism off (the primer does not teach `<next>` and no output wakes a step); `null` removes the cap. Read only with an output Command: without one there is no output to wake a step |
 | `hf_provider` | `agent` | no (default `"auto"`) | **Only** for `provider: "huggingface-hub"`: the Hub Inference **backend** provider (`auto`/`fireworks-ai`/`together`/…), forwarded to `HuggingFaceEndpoint(provider=…)`. Ignored by other providers (see "Providers") |
+
+### The `thinker` block
+
+An optional sibling of `agent` ([talker-thinker.md](talker-thinker.md), "Config"): a **`ThinkerConfig`**, which is every `AgentConfig` field plus two of its own, held as `WicaConfig.thinker` (`None` when the block is absent, and then nothing changes). It is read, validated and resolved like `agent` — its own provider, model, key variable (`MissingSecretError` labelled `"Thinker"`), errors at `/thinker/...`.
+
+| Field | Default | Notes |
+|---|---|---|
+| `wake_on` | `"every_reaction"` | Which talker reactions wake the thinker: `"every_reaction"`, `"output"`, `"request"` ([talker-thinker.md](talker-thinker.md), "Waking it less often") |
+| `request_timeout` | `30` | Positive number of seconds: how long an `ask_thinker` request may wait for the thinker's **first** answer, partial or final, before it fails. Once answered, a request stays open until its final answer or a cancellation, however long its task runs |
+| `model_timeout` | `20` | As in `agent`, with a longer default: a big model reading a long context can exceed 10 s. Must stay under `request_timeout`: a block whose `request_timeout` is not greater than its `model_timeout` is refused with a `ConfigError` (a `null` `model_timeout` is exempt), so a request outlives at least one thinker step |
+| `history_budget` | `0.6` | As in `agent`, on by default: the thinker runs after every talker reaction. Needs a known context window; `null` turns it off |
+
+`stream_output` and `max_next_steps` are accepted and unused: the thinker has no output Command.
 
 ### Providers
 

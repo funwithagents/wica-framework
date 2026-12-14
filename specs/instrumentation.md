@@ -16,7 +16,7 @@ tests:
 
 # Instrumentation
 
-**Status:** Implemented
+**Status:** Updated
 
 ## Purpose
 
@@ -144,6 +144,7 @@ The Agent gains these `Event`s, surfaced on the facade like the existing ones ([
 | `on_reaction_ended` / `wica.on_agent_reaction_ended` | `Event[ReactionTrace]` | **once at the end of every reaction that started**, whatever its outcome — a normal one, an empty response, a model error, a model call past its deadline (`model_timeout`, see [agent.md](agent.md), "Model-call deadline"), a response the guards still rejected after the last retry (`rejected`, see [agent.md](agent.md), "Response guards"), a cancellation by `stop()`. Emitted from `_run_batch`'s `finally`, after `_busy` is cleared, so a subscriber sees "the Agent is free again" and the record at the same moment |
 | `on_response_rejected` / `wica.on_agent_response_rejected` | `Event[ResponseRejection]` | once per response attempt the response guards reject, with the attempt number, the response, the combined feedback and whether a retry follows — see [agent.md](agent.md), "Response guards". Each reaction's prompt still arrives once, on `on_prompt` |
 | `on_trigger_dropped` / `wica.on_agent_trigger_dropped` | `Event[WorldEntry]` | once per trigger dropped because a reaction was in flight — the counterpart of `on_trigger`, which only fires for triggers a reaction observed. Replaces inference (pairing raw against observed triggers with a timeout) with a signal |
+| *(in a pair)* | | `ReactionTrace.agent` and `CommandTrace.agent` name the agent (`"agent"` by default, `"thinker"`), and `reaction_id` counts per agent, so a sink taking both keys a reaction by agent and id; the `wica.agent.reaction` and `wica.agent.command` spans carry the name as `wica.agent`. `ReactionTrace.next_note` holds the `<next>` note the reaction's response wrote (`None` without one), which the talker's activity feed reads. The thinker's records come on `wica.thinker.on_reaction_ended` / `on_command_ended`; the `on_agent_*` Events stay the talker's ([talker-thinker.md](talker-thinker.md), "The facade") |
 | `on_command_ended` / `wica.on_agent_command_ended` | `Event[CommandTrace]` | once per dispatched Command — an output included — when its terminal state is written, with the reaction that issued it, whether it is an output, and whether its end triggers a step. This is the generic "any Command finished" signal that [agent.md](agent.md) open question #5 asks for, without a broadcast World entry: a consumer no longer needs a per-`call_id` listener just to learn when and how a Command ended |
 
 All of them follow the existing instrumentation rules: observation only, defensive payloads (the dataclasses are frozen), `Event.emit`'s per-subscriber isolation, emitted on the loop thread.

@@ -9,7 +9,7 @@ tests:
 
 # Wica (the facade)
 
-**Status:** Implemented
+**Status:** Updated
 
 ## Purpose
 
@@ -28,10 +28,11 @@ A `Wica` instance owns exactly one `World` and one `Agent`, constructed together
 | `Wica.init(config, *, coalesce_window=…, loop=…)` | classmethod | Build a `World` + `Agent` from a `WicaConfig`, wire them, return the `Wica`. The one construction path. It takes **no application content**: the persona and the output Command are set afterwards through the setters below, so the objects it references can themselves be built against the `Wica` (see "Output wiring is delegated"). |
 | `wica.world` | attribute (`World`) | The owned World — the home for **all** World-schema work (`register`/`update`/`get`/listeners). Not duplicated onto `Wica`. |
 | `wica.agent` | attribute (`Agent`) | The owned Agent. Directly reachable, but the common paths (command registration, lifecycle, instrumentation) are surfaced on `Wica` so a consumer rarely needs it. |
+| `wica.thinker` | attribute (`Agent \| None`) | The thinker, when the config has a `thinker` block; else `None` ([talker-thinker.md](talker-thinker.md)). Its persona, prompt sections, guards and Events are reached on it directly; its `set_output_command` raises `ValueError` (the one voice is the talker's). |
 | `wica.start()` / `wica.stop()` | methods | The restartable shared lifecycle — start or pause the World and Agent together (see "Lifecycle"). |
 | `wica.is_running` | attribute (`bool`) | Read-only flag; `True` between a successful `start()` and `stop()` (mirrors `world.is_running` — see [world.md](world.md), "Lifecycle"). |
 | `wica.close()` | method | Permanently stop the instance and close its owned event loop. Idempotent; a closed instance cannot be restarted. |
-| `wica.register_command(fn)` | method | Delegates to `agent.register_command` — mirrored onto `Wica` since it's part of the everyday setup flow. Takes one argument, `fn: Callable \| Command`; override name/description by passing a `Command(fn, name=…, description=…)` (see [commands.md](commands.md), "The `Command` object"). |
+| `wica.register_command(fn, *, agent="agent")` | method | Delegates to `agent.register_command`, or with `agent="thinker"` to the thinker's (a `ValueError` without a thinker; [talker-thinker.md](talker-thinker.md), "Command ownership and keys"); `unregister_command(name, *, agent="agent")` likewise — mirrored onto `Wica` since it's part of the everyday setup flow. Takes one argument, `fn: Callable \| Command`; override name/description by passing a `Command(fn, name=…, description=…)` (see [commands.md](commands.md), "The `Command` object"). |
 | `wica.set_persona_prompt(text)` / `wica.persona_prompt` | method / attribute | Delegate to the Agent's persona: the application's text that opens the system prompt, not configuration (see [agent.md](agent.md), "The persona"). |
 | `wica.unregister_command(name)` | method | Delegates to `agent.unregister_command` — removes a registered Command; a call already issued runs to its end (see [commands.md](commands.md), "Removing a Command"). |
 | `wica.add_prompt_section(name, text)` / `wica.update_prompt_section(name, text)` / `wica.remove_prompt_section(name)` / `wica.prompt_sections` | methods / mapping | Delegate to the Agent's prompt sections: named text placed after the persona, kept across every recomposition of the system prompt (see [agent.md](agent.md), "Prompt sections"). |
@@ -57,6 +58,7 @@ The **asymmetry is deliberate**: command registration and output wiring are mirr
 1. Creates the single asyncio event **loop** the whole system runs on (or adopts one passed in — see "The event loop, restartable `start()`/`stop()`, and terminal `close()`").
 2. Builds a fresh `World(loop)` (no global — see [world.md](world.md)).
 3. Builds the `Agent` from `config.agent`, injecting the same `loop` and the owned World: `Agent(config.agent, world=self.world, loop=self._loop, coalesce_window=…)`. It then **surfaces the Events** rather than adapting hooks (below): `self.on_world_trigger = self.world.on_trigger`, `self.on_agent_trigger = self.agent.on_trigger`, `self.on_agent_prompt = self.agent.on_prompt`, `self.on_agent_command = self.agent.on_command`, `self.on_agent_private_text = self.agent.on_private_text`, `self.on_agent_reaction_ended = self.agent.on_reaction_ended`, `self.on_agent_trigger_dropped = self.agent.on_trigger_dropped`, `self.on_agent_command_ended = self.agent.on_command_ended`.
+4. With a `thinker` block, builds the thinker from `config.thinker` on the same World and loop, sharing the talker's call-id counter, and wires the pair: the built-in operations, the activity writer on the talker's Events, the WICA prompt sections ([talker-thinker.md](talker-thinker.md)). Without one, nothing of this exists.
 
 `init` **does not configure logging** — WICA is a library, so it only emits under the `wica.*` loggers and leaves handlers/levels to the embedding application (see [config.md](config.md), "Logging is not framework config").
 
@@ -80,7 +82,7 @@ wica.start()
 
 `World` and `Agent` share a symmetric `start()`/`stop()` lifecycle, and `Wica` drives both plus the loop thread:
 
-- **`wica.start()`** → create and start a fresh loop thread for this running cycle (if `Wica` owns the loop), then `world.start()`, then `agent.start()`. Calling it while already running is an idempotent no-op.
+- **`wica.start()`** → create and start a fresh loop thread for this running cycle (if `Wica` owns the loop), then `world.start()`, then the thinker's `start()` when there is one, then `agent.start()` (the listener before the producer; `stop()` stops the talker first, then the thinker). At `start()`, an entry whose `audience` names no agent of this `Wica` is logged at WARNING ([talker-thinker.md](talker-thinker.md), "The facade"). Calling it while already running is an idempotent no-op.
 - **`wica.stop()`** → `agent.stop()`, then `world.stop()`, then stop + join the current loop thread (if `Wica` owns it). The loop itself stays open so the same World and Agent can reuse it. Calling it while stopped is an idempotent no-op.
 - **`wica.close()`** → `stop()`, then close the owned loop. It is the terminal resource-release operation; it is idempotent, and a later `start()` raises `RuntimeError("Wica is closed")`. An injected loop remains caller-owned and is never closed.
 
