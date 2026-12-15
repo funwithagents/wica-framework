@@ -30,7 +30,7 @@ Three subpackages are imported explicitly, never re-exported from `wica`: **`wic
 Wica.init(config: WicaConfig, *, coalesce_window: float = 0.2, loop: asyncio.AbstractEventLoop | None = None, secrets: Mapping[str, str] | None = None) -> Wica
 ```
 
-The one constructor. It builds a `World` and an `Agent` from the config and wires them. With no `loop`, the Wica creates one and runs it in a daemon thread from `start()`; with one, it adopts it and leaves running it to you. `coalesce_window` is the batch window for trigger bursts, in seconds ([../guides/world-and-inputs.md](../guides/world-and-inputs.md#bursts-are-coalesced)); `0` disables it. `secrets` maps variable names to keys your code holds: the variable the config names is looked up there first, then in the environment ([configuration.md](configuration.md#api-key)). Resolution happens here: the key variable is read, the provider's package is imported, so `MissingSecretError`, `ConfigError` and `ImportError` surface at `init`, not at config creation. `init` takes no application content: the persona and the output Command are set after it.
+The one constructor. It builds a `World` and an `Agent` from the config and wires them; with no `agent` block in the config it builds no Agent ([Without an Agent](#without-an-agent)). With no `loop`, the Wica creates one and runs it in a daemon thread from `start()`; with one, it adopts it and leaves running it to you. `coalesce_window` is the batch window for trigger bursts, in seconds ([../guides/world-and-inputs.md](../guides/world-and-inputs.md#bursts-are-coalesced)); `0` disables it. `secrets` maps variable names to keys your code holds: the variable the config names is looked up there first, then in the environment ([configuration.md](configuration.md#api-key)). Resolution happens here: the key variable is read, the provider's package is imported, so `MissingSecretError`, `ConfigError` and `ImportError` surface at `init`, not at config creation. `init` takes no application content: the persona and the output Command are set after it.
 
 ## The `Wica` surface
 
@@ -60,6 +60,14 @@ wica.on_<event>.subscribe(handler)                # the ten Events (below)
 - **Lifecycle**: `start()` starts the World then the Agent (and the loop thread when owned); `stop()` cancels in-flight Commands and stops both, keeping registrations, values, subscriptions and history; `close()` stops if needed and releases the loop. `start()` on a running Wica is a no-op; `start()` after `close()` raises `RuntimeError`.
 - **Response guards** check every model response before it is used, and send a wrong one back to the model: [Response guards](#response-guards).
 - **`wica.world` and `wica.agent` are borrowed references**, valid for the life of the Wica.
+
+### Without an Agent
+
+Built from a config with no `agent` block, a `Wica` has `wica.agent is None` and is the World, its loop and their lifecycle: `start()`, `stop()`, `close()` and `is_running` drive the loop and the World alone. Something the application built drives the World ([guides/driving-the-world-yourself.md](../guides/driving-the-world-yourself.md)).
+
+- **The Agent's setup methods raise** `RuntimeError("this Wica has no Agent: <method>() …")`: `register_command`, `unregister_command`, `set_persona_prompt`, the three prompt-section methods, `add_response_guard`, `remove_response_guard` and `set_output_command`. Register on what drives the World instead.
+- **The read-only mirrors are empty**: `persona_prompt` is `""`, `prompt_sections` and `response_guards` are empty.
+- **The agent Events are the Wica's own**, for what drives the World to emit on ([Events](#events)).
 
 [specs/wica.md](../../specs/wica.md).
 
@@ -204,7 +212,7 @@ wica.remove_response_guard("invalid_args")
 
 ## Events
 
-Each is an `Event[T]` you `.subscribe(handler)` on, multi-consumer, emitted on the loop thread; a raising handler is isolated from the others. The same objects are reachable on `wica.world` and `wica.agent`.
+Each is an `Event[T]` you `.subscribe(handler)` on, multi-consumer, emitted on the loop thread; a raising handler is isolated from the others. The same objects are reachable on `wica.world` and `wica.agent`. On a `Wica` [without an Agent](#without-an-agent) the `on_agent_*` Events are the Wica's own: they fire when what drives the World emits on them, with the same payloads, so a subscriber reads both kinds of `Wica` the same way.
 
 | Event | Payload | Fires |
 |---|---|---|

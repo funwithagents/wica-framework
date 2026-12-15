@@ -19,7 +19,7 @@ import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from app_setup.app import AppModel
 
@@ -45,6 +45,21 @@ class Running:
 
 # What a Conversation is doing: the page greys Start and Stop by it.
 Status = Literal["stopped", "starting", "running", "stopping"]
+
+
+# The demo talks through the framework's Agent: a WICA block without one, which the framework
+# accepts, cannot start here (specs/conversation-demo.md, "A session with a lock").
+NEEDS_AGENT = "This demo needs an `agent` block: choose a provider in Setup."
+
+
+def start_blockers(model: AppModel, config: dict[str, Any]) -> list[str]:
+    """Why *config* cannot start: the app's blockers (`AppModel.blockers`), then the demo's own,
+    a WICA block with no `agent`."""
+    blockers = model.blockers(config)
+    wica = config.get("wica")
+    if not blockers and isinstance(wica, dict) and "agent" not in wica:
+        blockers = [NEEDS_AGENT]
+    return blockers
 
 
 class Conversation:
@@ -92,7 +107,7 @@ class Conversation:
                 return []
             saved = model.saved_config()
             self._error = None
-            blockers = model.blockers(saved)
+            blockers = start_blockers(model, saved)
             if blockers:
                 return blockers
             self._status = "starting"

@@ -13,6 +13,7 @@ from wica import Command, Wica
 from wica.instrumentation import CommandTrace
 from wica.testing import SutEvent, TestRun
 from wica.testing.harness import _busy_reasons
+from tests.support import agent_of
 
 
 def test_set_expect_action_and_private_text_in_sequence(
@@ -513,7 +514,7 @@ def test_a_cancelled_output_wakes_nothing_even_with_a_note(
         assert run.wait_for("ready", within=5).ok
         call_id = [e.call_id for e in run.timeline() if e.kind == "command_issued"][0]
         assert call_id is not None
-        sut.agent.cancel_command(call_id)
+        agent_of(sut).cancel_command(call_id)
         assert run.wait_for("idle", within=5).ok
         assert _output_states(run) == ["running", "cancelled"]
         assert _ends(run) == {call_id: False}  # cancelled: its granted wake withdrawn

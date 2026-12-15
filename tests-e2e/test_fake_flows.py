@@ -32,6 +32,7 @@ from wica.content import Content, TextPart
 from wica.fake_model import FakeChatModel
 from wica.testing import TestRun
 from wica.world import World, WorldEntry
+from support import agent_of
 
 WAIT_TIMEOUT = 5.0
 
@@ -153,7 +154,7 @@ def test_scripted_flow_through_wica_init():
 
         # Introspection: the step-2 prompt observed the completed command (its "4" result rendered
         # into the observation), proving the loop fed the outcome back to the model.
-        model = wica.agent.model
+        model = agent_of(wica).model
         assert isinstance(model, FakeChatModel)
         assert len(model.calls) == 2  # the end of the speech woke no third step
         assert any("4" in message_text(m) for m in model.calls[-1])
@@ -250,7 +251,7 @@ def test_output_command_flow_through_the_setters():
         assert spoken == ["hello"]
         assert private == ["thinking about it"]
         # The end of the speech woke the second step, which saw its note and the speech's outcome.
-        model = wica.agent.model
+        model = agent_of(wica).model
         assert isinstance(model, FakeChatModel)
         second_prompt = " ".join(message_text(m) for m in model.calls[1])
         assert "You planned to do next: check on them" in second_prompt
@@ -292,7 +293,7 @@ def test_noop_flow_takes_no_action():
     wica.start()
     try:
         wica.world.update("prompt", "Nothing to do.")
-        model = wica.agent.model
+        model = agent_of(wica).model
         assert isinstance(model, FakeChatModel)
         wait_until(lambda: len(reactions) == 1)
         time.sleep(0.2)  # give any (erroneous) re-trigger a chance to fire
@@ -372,6 +373,6 @@ def test_history_budget_flow_cuts_after_a_scripted_over_budget_report():
         )  # after the cut: reaction 3 and the new reaction 4
         assert len(kept) == 2
         assert "third" in kept[0] and "fourth" in kept[1]
-        assert "most recent reactions" in wica.agent.system_prompt
+        assert "most recent reactions" in agent_of(wica).system_prompt
     finally:
         wica.close()

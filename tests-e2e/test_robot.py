@@ -28,6 +28,7 @@ from wica.testing import Report, TestRun, load_scenarios, run_scenario
 
 from robot_app import SETTLE_WITHIN_S, build_robot
 from support import E2E_DIR, PROVIDER_CONFIGS
+from support import agent_of
 
 SCENARIOS = {s.name: s for s in load_scenarios(E2E_DIR / "scenarios")}
 STEPS = [
@@ -159,7 +160,7 @@ class Conversation:
             for entry in self.wica.world.get_prompt_entries():
                 value = entry.current.value
                 if isinstance(value, CommandExecution) and value.state == "running":
-                    self.wica.agent.cancel_command(
+                    agent_of(self.wica).cancel_command(
                         entry.key.removeprefix("agent:command:")
                     )
             run.wait_for("idle", within=SETTLE_WITHIN_S)

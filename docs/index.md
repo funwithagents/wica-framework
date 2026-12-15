@@ -14,6 +14,7 @@ The documentation of WICA, by what you want to do. The [README](../README.md) is
 | run on a model I host, locally or on my own server | [guides/local-models.md](guides/local-models.md): a server speaking OpenAI's Chat Completions API (`llama-server`, `mlx_lm.server`, Ollama), the config, each server's setup and quirks, how to measure a model |
 | configure the model, the key, the prompt, the history | [reference/configuration.md](reference/configuration.md): every field, the loaders, the providers |
 | watch the World, the prompts and the transcript in a browser | [guides/gradio-panels.md](guides/gradio-panels.md): the three `wica[gradio]` panels in your own `gr.Blocks` |
+| drive the World with an engine of my own (a realtime speech session) | [guides/driving-the-world-yourself.md](guides/driving-the-world-yourself.md): a `Wica` without an Agent, who does what, emitting the Events |
 | test my agent without a key or a network | [guides/testing.md](guides/testing.md): the scripted `fake` provider, the `TestRun` harness and its report, a scripted tester |
 | measure how fast it reacts, or see one trace end to end | [guides/latency-and-traces.md](guides/latency-and-traces.md): the reaction record, the measures, OpenTelemetry |
 | compare models on my application | [guides/benchmarking.md](guides/benchmarking.md): a `Target`, a matrix, scenarios, `wica.benchmark`'s runner and CLI |

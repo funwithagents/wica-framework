@@ -1,6 +1,6 @@
 # Configuration
 
-`Wica.init()` consumes a `WicaConfig`, whatever its values' origin. Construct the dataclasses directly when Python owns the settings, or parse the same shape from a dictionary, a JSON string or a JSON file. The dictionary and JSON shape is one `agent` block. It says how the model runs; who the agent is, its persona, is the application's and is not configuration ([No persona](#no-persona)):
+`Wica.init()` consumes a `WicaConfig`, whatever its values' origin. Construct the dataclasses directly when Python owns the settings, or parse the same shape from a dictionary, a JSON string or a JSON file. The dictionary and JSON shape is one `agent` block, optional ([No `agent` block](#no-agent-block)). It says how the model runs; who the agent is, its persona, is the application's and is not configuration ([No persona](#no-persona)):
 
 ```json
 {
@@ -14,7 +14,7 @@
 
 One example config per provider is in [examples/configs/](../../examples/configs/). An application that sets the agent up for its users (a form, a setup page) reads the same fields as data through `wica.setup` ([Setting up from an application](#setting-up-from-an-application)).
 
-On this page: [The loaders](#the-loaders) · [The `agent` block](#the-agent-block) · [API key](#api-key) · [No persona](#no-persona) · [History bounds](#history-bounds) · [Providers](#providers) · [Local and self-hosted models](#local-and-self-hosted-models) · [What is not configuration](#what-is-not-configuration).
+On this page: [The loaders](#the-loaders) · [The `agent` block](#the-agent-block) · [No `agent` block](#no-agent-block) · [API key](#api-key) · [No persona](#no-persona) · [History bounds](#history-bounds) · [Providers](#providers) · [Local and self-hosted models](#local-and-self-hosted-models) · [What is not configuration](#what-is-not-configuration).
 
 ## The loaders
 
@@ -67,6 +67,12 @@ config = WicaConfig.from_json_file("agent.config.json")
 Runtime values that are callables or runtime objects are not configuration and stay on `Wica.init` and the wiring calls: the coalescing window (`Wica.init(config, coalesce_window=0.2)`), an injected event loop (`loop=`), keys your code holds (`secrets=`), the output Command (`set_output_command`).
 
 `agent.force_tool_call` no longer exists and is rejected as an unknown key: remove it from your config. Forcing a tool call is now an option of the wiring, `set_output_command(say, as_tool=True)` ([api.md](api.md#the-output-command-as-a-tool-call)), not configuration.
+
+## No `agent` block
+
+A config may leave the block out: `{}`, or `WicaConfig()` in code. `Wica.init` then builds no Agent: the `Wica` is the World, its loop and their lifecycle, for an application that drives the World with an engine of its own ([guides/driving-the-world-yourself.md](../guides/driving-the-world-yourself.md)). No provider is imported and no key is read.
+
+Leave the block out to say so: `"agent": null` is refused (`'agent' must be an object`), and so is an empty `"agent": {}`, which lacks its `provider`. A misspelt `agent` key is an unknown key, never read as "no Agent". For `wica.setup`, such a config has no problem and needs nothing, and its probe answers at once that there is no model to reach.
 
 ## API key
 

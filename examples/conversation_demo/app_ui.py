@@ -25,7 +25,11 @@ import gradio as gr
 from app_setup.app import AppModel
 from app_setup.ui import secrets_panel, setup_panel, unsaved_notice
 
-from examples.conversation_demo.session import Conversation, Running
+from examples.conversation_demo.session import (
+    Conversation,
+    Running,
+    start_blockers,
+)
 from examples.conversation_demo.speaking import Speaking
 from wica.contrib.gradio import conversation_panel, reaction_panel, world_state_panel
 
@@ -101,9 +105,10 @@ def status_text(conversation: Conversation, blockers: Sequence[str] = ()) -> str
     running = conversation.current
     if status == "running" and running is not None:
         agent = running.config.agent
+        # A session starts only with an Agent (`start_blockers`); said plainly otherwise.
+        runs = "no agent" if agent is None else f"`{agent.provider}` / `{agent.model}`"
         return (
-            f"🟢 **Running** — `{agent.provider}` / `{agent.model}`. Stop it to "
-            "change the config in the Setup tab."
+            f"🟢 **Running** — {runs}. Stop it to change the config in the Setup tab."
         )
     if status == "starting":
         return "⏳ **Starting…**"
@@ -128,10 +133,10 @@ Watched = tuple[int, int, str]
 
 
 def current_blockers(model: AppModel, conversation: Conversation) -> list[str]:
-    """Why the saved config cannot start now (`AppModel.blockers`); none unless stopped."""
+    """Why the saved config cannot start now (`start_blockers`); none unless stopped."""
     if conversation.status != "stopped":
         return []
-    return model.blockers(model.saved_config())
+    return start_blockers(model, model.saved_config())
 
 
 def follow_blockers(

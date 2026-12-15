@@ -12,7 +12,7 @@ from datetime import timedelta
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from tests.support import command_entry, make_entry, make_reaction_trace
-from wica import TokenUsage, WorldEntry
+from wica import TokenUsage, Wica, WicaConfig, WorldEntry
 from wica.contrib.gradio import (
     EntryDisplay,
     ReactionLog,
@@ -237,3 +237,22 @@ def test_on_reaction_ended_for_an_unknown_index_is_ignored():
     assert log.snapshot() == before
     pending = log.instrumentation_text(0)
     assert pending is not None and "in progress" in pending
+
+
+# --- A Wica without an Agent (specs/gradio-contrib.md, "Public-API dependencies on core") -------
+
+
+def test_a_reaction_log_reads_a_wica_without_an_agent_from_what_its_driver_emits():
+    wica = Wica.init(WicaConfig())
+    try:
+        log = ReactionLog(wica, output_command_name="say")
+        wica.on_agent_trigger.emit(command_entry("1", "say", {"text": "x"}, "complete"))
+        wica.on_agent_prompt.emit([HumanMessage(content="what the session was told")])
+        wica.on_agent_reaction_ended.emit(make_reaction_trace(reaction_id=1))
+
+        label, _ = log.snapshot().choices[0]
+        assert trigger_part(label) == "🗣️ say finished"
+        assert "what the session was told" in (log.prompt_text(0) or "")
+        assert log.instrumentation_text(0) is not None
+    finally:
+        wica.close()

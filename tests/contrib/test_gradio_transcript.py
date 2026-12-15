@@ -440,3 +440,41 @@ def test_transcript_of_a_spoken_reaction_then_a_declined_one():
         "🗣️ say ✅",
         "🗣️ say ✅",
     ]
+
+
+# --- A Wica without an Agent (specs/gradio-contrib.md, "Public-API dependencies on core") -------
+
+
+def test_a_transcript_reads_a_wica_without_an_agent_from_what_its_driver_emits():
+    wica = Wica.init(WicaConfig())
+    try:
+        log = TranscriptLog(wica)
+        wica.on_agent_trigger.emit(make_entry("speech", "hello"))
+        wica.on_agent_private_text.emit("thinking it over")
+
+        convo = log.snapshot().conversation
+        assert convo[0] == {"role": "user", "content": "⚡ speech = 'hello'"}
+        assert any("thinking it over" in str(m.get("content")) for m in convo)
+        # No Agent to read the voice from, and none given: every Command is an action.
+        assert log.output_command_name is None
+        assert log.display(command_entry("c1", "say", {"text": "hi"}, "running")) == (
+            EntryDisplay("🦾 say", "say(text='hi')")
+        )
+    finally:
+        wica.close()
+
+
+def test_the_output_command_name_given_labels_the_voice_without_an_agent():
+    wica = Wica.init(WicaConfig())
+    voice = ["say"]
+    try:
+        named = TranscriptLog(wica, output_command_name="say")
+        live = TranscriptLog(wica, output_command_name=lambda: voice[0])
+        said = command_entry("c1", "say", {"text": "hi"}, "running")
+
+        assert named.display(said) == EntryDisplay("🗣️ say", "say(text='hi')")
+        assert live.display(said) == EntryDisplay("🗣️ say", "say(text='hi')")
+        voice[0] = "speak"  # read at each render
+        assert live.display(said) == EntryDisplay("🦾 say", "say(text='hi')")
+    finally:
+        wica.close()

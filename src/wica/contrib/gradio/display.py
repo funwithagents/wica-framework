@@ -16,7 +16,7 @@ from typing import Any
 
 import gradio as gr  # noqa: F401 — the contrib requires the extra; fail at import, not later
 
-from wica import CommandExecution, WorldEntry
+from wica import CommandExecution, Wica, WorldEntry
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,24 @@ class EntryDisplay:
 
 
 DisplayEntry = Callable[[WorldEntry], "EntryDisplay | None"]
+
+# The output Command's name a presenter is given: a name, a callable read at each render, or None
+# to read it from the Wica's Agent (specs/gradio-contrib.md, "Public-API dependencies on core").
+OutputCommandName = str | Callable[[], str | None] | None
+
+
+def resolve_output_command_name(
+    wica: Wica | None, given: OutputCommandName
+) -> str | None:
+    """The output Command's name for a presenter: the one *given* (called if a callable), else the
+    Agent's, else None (no Wica, or a Wica without an Agent)."""
+    if callable(given):
+        return given()
+    if given is not None:
+        return given
+    if wica is None or wica.agent is None:
+        return None
+    return wica.agent.output_command_name
 
 
 def format_args(args: dict[str, Any]) -> str:

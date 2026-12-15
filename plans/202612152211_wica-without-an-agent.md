@@ -1,6 +1,6 @@
 # A `Wica` without an Agent
 
-**Status:** Todo
+**Status:** Done
 
 Builds [specs/wica.md](../specs/wica.md) "A `Wica` without an Agent", [specs/config.md](../specs/config.md) "A config without an `agent` block" and their consequences in [specs/setup.md](../specs/setup.md) (the schema, `check_setup`, `probe`), [specs/gradio-contrib.md](../specs/gradio-contrib.md) ("Public-API dependencies on core"), [specs/wica-tester.md](../specs/wica-tester.md) ("Probe") and [specs/conversation-demo.md](../specs/conversation-demo.md) (the blocker).
 
@@ -17,11 +17,11 @@ Builds [specs/wica.md](../specs/wica.md) "A `Wica` without an Agent", [specs/con
    - the nine setup methods raise `RuntimeError("this Wica has no Agent: <method> …")` through one private helper that returns the Agent or raises;
    - `persona_prompt` is `""`, `prompt_sections` and `response_guards` are empty mappings.
 3. **Setup contract** (`src/wica/setup.py`): the schema's root no longer requires `agent`; `check_setup` returns no item for a config without the block; `probe` answers at once, `ok` true, "No agent is configured: there is no model to reach."
-4. **Gradio contrib** (`src/wica/contrib/gradio/reactions.py`, `transcript.py`): `ReactionLog` and `TranscriptLog` take `output_command_name: str | Callable[[], str | None] | None = None`, used in place of the Agent's; with neither an Agent nor one given, `None`. The panel builders pass it through.
+4. **Gradio contrib** (`src/wica/contrib/gradio/reactions.py`, `transcript.py`): `ReactionLog` and `TranscriptLog` take `output_command_name: str | Callable[[], str | None] | None = None`, used in place of the Agent's; with neither an Agent nor one given, `None`. The panel builders take the log, so they need no change.
 5. **Tester** (`src/wica/testing/probe.py`): `Probe` raises `ValueError("the tester needs a SUT with an Agent")` for a SUT without one.
 6. **Demo** (`examples/conversation_demo/`): a saved config without an `agent` block is a blocker of the demo's own, "this demo needs an `agent` block: choose a provider in Setup"; `status_text` and the session never read `config.agent` of such a config.
-7. **Every other reader of `wica.agent` and `config.agent`** in `src/`, `examples/`, `tests/` and `tests-e2e/` checked under pyright now that both are optional: narrowed where an Agent is known to be there, never silenced.
-8. **Docs**: `docs/reference/configuration.md` (the block is optional, what a config without it is), `docs/reference/api.md` (`wica.agent` may be `None`, the Events emitted by the application's own engine, the methods that raise), one short section in `docs/guides/world-and-inputs.md` or a new guide showing a World driven without the framework's Agent, emitting on the Events.
+7. **Every other reader of `wica.agent` and `config.agent`** in `src/`, `examples/`, `tests/` and `tests-e2e/` checked under pyright now that both are optional: narrowed where an Agent is known to be there, never silenced. In the tests, through two helpers in each `support` module, `agent_of(wica)` and `agent_config_of(config)`.
+8. **Docs**: `docs/reference/configuration.md` (the block is optional, what a config without it is), `docs/reference/api.md` (`wica.agent` may be `None`, the Events emitted by the application's own engine, the methods that raise), a new guide, `docs/guides/driving-the-world-yourself.md`, showing a World driven without the framework's Agent and emitting on the Events, listed in `docs/index.md`.
 9. **`AGENTS.md`**: the `wica.py` and `config.py` rows of the project map, if their wording says the `Wica` always owns an Agent.
 10. **Statuses**: `wica.md`, `config.md`, `setup.md`, `gradio-contrib.md` and `conversation-demo.md` back to `Implemented`, this plan `Done`, in both the files and the indexes.
 

@@ -12,6 +12,7 @@ import pytest
 from wica.config import ConfigError
 
 from support import PROVIDER_CONFIGS, load_e2e_config, output_as_tool
+from support import agent_config_of
 
 AGENT = {"provider": "fake", "model": "scripted"}
 
@@ -26,7 +27,9 @@ def write(tmp_path: Path, data: object) -> Path:
 def test_every_committed_config_loads_with_its_output_mode(config_path: Path) -> None:
     config = load_e2e_config(config_path)
     assert config.output in ("tag", "tool")
-    assert config.wica.agent.api_key_env  # a committed config never carries a key
+    assert agent_config_of(
+        config.wica
+    ).api_key_env  # a committed config never carries a key
 
 
 def test_the_modes_the_live_set_covers() -> None:
@@ -36,7 +39,7 @@ def test_the_modes_the_live_set_covers() -> None:
     assert modes["e2e.huggingface-hub.config"] == "tag"
     assert modes["e2e.huggingface-hub-tool.config"] == "tool"
     hub = [
-        load_e2e_config(p).wica.agent
+        agent_config_of(load_e2e_config(p).wica)
         for p in PROVIDER_CONFIGS
         if "huggingface" in p.stem
     ]

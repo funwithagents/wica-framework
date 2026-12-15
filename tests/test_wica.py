@@ -17,6 +17,7 @@ from wica.config import AgentConfig, ConfigError, WicaConfig
 from wica.content import Content, TextPart
 from wica.instrumentation import CommandTrace, ReactionTrace
 from wica.world import WorldEntry
+from tests.support import agent_config_of
 
 WAIT_TIMEOUT = 2.0
 
@@ -666,7 +667,9 @@ def test_is_running_polled_from_the_loop_thread_does_not_deadlock_stop():
 def test_model_timeout_from_config_bounds_the_model_call(wica_factory):
     # The fake model sleeps 5 s per call; the config's 0.1 s deadline abandons the step.
     config = fake_config([{"text": "<say>too late</say>"}], delay_s=5)
-    config = WicaConfig(agent=dataclasses.replace(config.agent, model_timeout=0.1))
+    config = WicaConfig(
+        agent=dataclasses.replace(agent_config_of(config), model_timeout=0.1)
+    )
     voice = RecordingVoice()
     wica = wica_factory(config, voice=voice, coalesce_window=0)
     traces: list[ReactionTrace] = []
@@ -826,3 +829,133 @@ def test_a_history_budget_on_a_compatible_server_needs_the_server_context_size()
     server = ChatCompletionsServer("unused")
     with pytest.raises(ConfigError, match="context_window.*server's own context size"):
         Wica.init(compatible_config(server, history_budget=0.5)).close()
+
+
+# --- A Wica without an Agent (specs/wica.md, "A `Wica` without an Agent") ------------------------
+
+
+def _wave() -> None:
+    """Wave a hand."""
+
+
+_SETUP_METHODS: list[tuple[str, Callable[[Wica], Any]]] = [
+    ("register_command", lambda w: w.register_command(_wave)),
+    ("unregister_command", lambda w: w.unregister_command("wave")),
+    ("set_persona_prompt", lambda w: w.set_persona_prompt("You are terse.")),
+    ("add_prompt_section", lambda w: w.add_prompt_section("rules", "Be kind.")),
+    ("update_prompt_section", lambda w: w.update_prompt_section("rules", "Be kind.")),
+    ("remove_prompt_section", lambda w: w.remove_prompt_section("rules")),
+    ("add_response_guard", lambda w: w.add_response_guard(lambda r: None, name="g")),
+    ("remove_response_guard", lambda w: w.remove_response_guard("g")),
+    ("set_output_command", lambda w: w.set_output_command(None)),
+]
+
+
+def test_a_wica_without_an_agent_block_builds_no_agent_and_needs_no_key(
+    wica_factory, monkeypatch: pytest.MonkeyPatch
+):
+    # No provider, so no key read: an environment without any key is enough.
+    for variable in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "HF_TOKEN"):
+        monkeypatch.delenv(variable, raising=False)
+
+    wica = wica_factory(WicaConfig.from_dict({}))
+
+    assert wica.agent is None
+    assert wica.world is not None
+
+
+def test_a_wica_without_an_agent_runs_its_world_and_restarts(wica_factory):
+    wica = wica_factory(WicaConfig())
+    seen: list[str] = []
+    wica.world.register(
+        "speech", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    wica.world.add_listener(
+        "speech", lambda entry: seen.append(wica.world.get("speech"))
+    )
+    raw: list[str] = []
+    wica.on_world_trigger.subscribe(lambda entry: raw.append(entry.key))
+
+    wica.start()
+    assert wica.is_running
+    wica.world.update("speech", "hello")
+    wait_until(lambda: seen == ["hello"] and raw == ["speech"])
+
+    wica.stop()
+    assert not wica.is_running
+    with pytest.raises(RuntimeError, match="World is not running"):
+        wica.world.update("speech", "nobody hears this")
+
+    wica.start()
+    wica.world.update("speech", "again")
+    wait_until(lambda: seen == ["hello", "again"])
+    wica.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        wica.start()
+
+
+def test_a_wica_without_an_agent_owns_the_agent_events_for_its_driver(wica_factory):
+    from tests.support import make_reaction_trace
+
+    wica = wica_factory(WicaConfig())
+    ended: list[ReactionTrace] = []
+    issued: list[CommandIssued] = []
+    wica.on_agent_reaction_ended.subscribe(ended.append)
+    wica.on_agent_command.subscribe(issued.append)
+
+    # What drives the World emits on them, with the framework's own records.
+    trace = make_reaction_trace(reaction_id=7)
+    wica.on_agent_reaction_ended.emit(trace)
+    wica.on_agent_command.emit(CommandIssued(name="wave", args={}, call_id="c1"))
+
+    assert ended == [trace]
+    assert [c.name for c in issued] == ["wave"]
+    # Each Event is the Wica's own: two Wicas without an Agent share none.
+    other = wica_factory(WicaConfig())
+    assert other.on_agent_reaction_ended is not wica.on_agent_reaction_ended
+
+
+@pytest.mark.parametrize(
+    ("method", "call"), _SETUP_METHODS, ids=[m for m, _ in _SETUP_METHODS]
+)
+def test_the_agent_s_setup_methods_raise_on_a_wica_without_one(
+    wica_factory, method, call
+):
+    wica = wica_factory(WicaConfig())
+    keys_before = set(wica.world.keys())
+
+    with pytest.raises(RuntimeError, match=f"this Wica has no Agent: {method}\\(\\)"):
+        call(wica)
+
+    assert set(wica.world.keys()) == keys_before  # nothing registered anywhere
+
+
+def test_the_read_only_mirrors_are_empty_on_a_wica_without_an_agent(wica_factory):
+    wica = wica_factory(WicaConfig())
+
+    assert wica.persona_prompt == ""
+    assert dict(wica.prompt_sections) == {}
+    assert dict(wica.response_guards) == {}
+
+
+def test_a_wica_without_an_agent_still_refuses_a_stop_from_its_loop_thread(
+    wica_factory,
+):
+    wica = wica_factory(WicaConfig())
+    errors: list[BaseException] = []
+    done = threading.Event()
+
+    def stop_from_the_loop() -> None:
+        try:
+            wica.stop()
+        except BaseException as exc:  # noqa: BLE001 - we want the exact error
+            errors.append(exc)
+        done.set()
+
+    wica.start()
+    wica._loop.call_soon_threadsafe(stop_from_the_loop)
+    assert done.wait(WAIT_TIMEOUT)
+    assert len(errors) == 1 and "event-loop thread" in str(errors[0])
+    assert wica.is_running and wica.world.is_running
+    wica.stop()
+    assert not wica.is_running

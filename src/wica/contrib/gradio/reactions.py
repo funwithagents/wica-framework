@@ -25,8 +25,10 @@ from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from wica import CommandExecution, ReactionTrace, Wica, WorldEntry
 from wica.contrib.gradio.display import (
     DisplayEntry,
+    OutputCommandName,
     display_entry_or_default,
     format_args,
+    resolve_output_command_name,
 )
 from wica.instrumentation import reaction_latency
 
@@ -159,6 +161,9 @@ class ReactionLog:
     coming reaction by what triggered it), `on_agent_prompt` (to open the record) and
     `on_agent_reaction_ended` (to fill in that same record's trace, matched by `reaction_id`).
     `wica=None` is the explore-only case: nothing subscribes and the history stays empty.
+    `output_command_name` names the output Command when the `Wica` has no Agent to read it from
+    (specs/gradio-contrib.md, "Public-API dependencies on core"): a name, or a callable read at
+    each render.
 
     Threading: the three handlers run on the agent loop; `on_prompt` and `on_reaction_ended` fire
     at different points of the same reaction's life (`on_prompt` opens the record, well before
@@ -166,10 +171,15 @@ class ReactionLog:
     exactly once (to attach the trace); the UI reads them on its own thread."""
 
     def __init__(
-        self, wica: Wica | None, display_entry: DisplayEntry | None = None
+        self,
+        wica: Wica | None,
+        display_entry: DisplayEntry | None = None,
+        *,
+        output_command_name: OutputCommandName = None,
     ) -> None:
         self._wica = wica
         self._display_entry = display_entry
+        self._output_command_name = output_command_name
         self._lock = threading.Lock()
         self._records: list[dict[str, Any]] = []
         self._last_trigger_label = "start"
@@ -180,7 +190,7 @@ class ReactionLog:
 
     @property
     def output_command_name(self) -> str | None:
-        return None if self._wica is None else self._wica.agent.output_command_name
+        return resolve_output_command_name(self._wica, self._output_command_name)
 
     def on_trigger(self, entry: WorldEntry) -> None:
         """A World entry triggered a step — remember its label for the reaction that follows. A

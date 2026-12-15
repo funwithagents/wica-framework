@@ -53,6 +53,11 @@ class Probe:
     a listener to the resulting `SutEvent` stream; `set()` writes an Input and records it."""
 
     def __init__(self, sut: Wica, *, record_prompt_text: bool = False) -> None:
+        # The Probe reads the SUT's Commands from its Agent: a Wica without one is not a SUT it
+        # can test (specs/wica-tester.md, "Probe").
+        if sut.agent is None:
+            raise ValueError("the tester needs a SUT with an Agent")
+        self._agent = sut.agent
         self._sut = sut
         self._record_prompt_text = record_prompt_text
         self._lock = threading.Lock()
@@ -81,7 +86,7 @@ class Probe:
         is not one of them (it is not a tool): see `output_command`. Live."""
         return {
             name: command
-            for name, command in self._sut.agent.commands.items()
+            for name, command in self._agent.commands.items()
             if name not in _NATIVE_COMMANDS
         }
 
@@ -89,7 +94,7 @@ class Probe:
     def output_command(self) -> str | None:
         """The name of the SUT's output Command, None when it has none. An **output** is told
         apart by the `is_output` field of its records, not by this name."""
-        return self._sut.agent.output_command_name
+        return self._agent.output_command_name
 
     @property
     def output_command_name(self) -> str | None:

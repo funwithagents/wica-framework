@@ -8,8 +8,10 @@ from collections.abc import Callable
 
 from sut_support import ADD_THEN_TEXT, Voice, wait_until
 
-from wica import Command, OutputStream, Wica
+import pytest
+from wica import Command, OutputStream, Wica, WicaConfig
 from wica.testing import Probe, SutEvent
+from tests.support import agent_of
 
 
 class Collector:
@@ -46,7 +48,7 @@ def test_inputs_and_commands_read_the_sut_schema(sut_factory: Callable[..., Wica
     # The output Command is reported apart: it is not a tool, so not one of the Commands.
     assert probe.output_command == "talk" and probe.output_command_name == "talk"
     assert set(probe.commands) == {"add"}  # cancel_command filtered out
-    assert "cancel_command" in sut.agent.commands
+    assert "cancel_command" in agent_of(sut).commands
 
 
 def test_stream_follows_one_step_end_to_end(sut_factory: Callable[..., Wica]):
@@ -266,3 +268,13 @@ def test_detach_stops_the_stream(sut_factory: Callable[..., Wica]):
     wait_until(lambda: sut.world.get("prompt") == "second")
     time.sleep(0.3)  # … but the SUT's reaction to it is no longer forwarded
     assert collector.kinds() == [*before, "input_written"]
+
+
+def test_a_sut_without_an_agent_is_refused():
+    # The Probe reads the SUT's Commands from its Agent (specs/wica-tester.md, "Probe").
+    sut = Wica.init(WicaConfig())
+    try:
+        with pytest.raises(ValueError, match="the tester needs a SUT with an Agent"):
+            Probe(sut)
+    finally:
+        sut.close()
