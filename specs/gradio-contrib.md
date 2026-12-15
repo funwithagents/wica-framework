@@ -16,7 +16,7 @@ tests:
 
 # Gradio contrib components
 
-**Status:** Implemented
+**Status:** Updated
 
 ## Purpose
 
@@ -316,6 +316,12 @@ also what the tests assert on.
   reaction is read from the reaction record, and its label is the contrib's own.
 - **`Wica.agent.output_command_name`** and **`Wica.world`** are the only other facade members the
   presenters touch, both already public ([wica.md](wica.md)).
+- **A `Wica` without an Agent** ([wica.md](wica.md), "A `Wica` without an Agent") is read the
+  same way: the presenters subscribe to the same facade Events, which are then the `Wica`'s own,
+  and show whatever is emitted on them. `wica.agent` being `None`, the presenters' output Command
+  name is `None` unless the application gives one: `ReactionLog` and `TranscriptLog` take an
+  optional `output_command_name=` (a `str`, or a callable returning one read at each render),
+  used in place of the Agent's.
 
 ## What the demo keeps
 
