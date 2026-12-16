@@ -546,12 +546,14 @@ def _is_unregistered(world: World, key: str) -> bool:
         return True
 
 
-def test_dropped_command_completion_persists_until_observed(loop, world, private):
+def test_command_completion_during_a_step_is_observed_by_the_follow_up_step(
+    loop, world, private
+):
     # A turn issues two commands. The first completes and starts a second step; while that step is
-    # in flight (busy), the second command completes — its trigger is dropped by the single-in-flight
-    # loop. The dropped completion is NOT eagerly retired: it stays as current World state and is
-    # rendered into history (then retired) by the next step that observes it, so the completed
-    # Command is never silently lost — the invariant "always in history or current state".
+    # in flight (busy), the second command completes — its trigger is kept. It stays as current
+    # World state, and the follow-up step step 2's end runs observes it: its outcome renders into
+    # that step's prompt, and only then is the entry retired — "always in history or current
+    # state".
     world.register(
         "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
     )
@@ -590,32 +592,24 @@ def test_dropped_command_completion_persists_until_observed(loop, world, private
     # fast completes -> step 2 starts and blocks, so the loop is busy.
     assert step2_running.wait(timeout=WAIT_TIMEOUT)
 
-    # Let slow finish: its completion trigger arrives while busy and is dropped (no step runs).
+    # Let slow finish: its completion trigger arrives while busy and is kept (no step runs yet).
     loop.call_soon_threadsafe(release_slow.set)
     wait_until(
         lambda: world.get_entry("agent:command:c2").current.value.state == "complete"
     )
 
-    # Finish step 2. fast was observed and retired by it; slow's completion was dropped, so no
-    # third step ran for it — and it must persist as current terminal state, not be lost.
-    loop.call_soon_threadsafe(release_step2.set)
-    assert private.event.wait(timeout=WAIT_TIMEOUT)
-    assert private.texts == ["done"]
     assert len(model.calls) == 2
-    assert _is_unregistered(world, "agent:command:c1")
-    assert world.get_entry("agent:command:c2").current.value.state == "complete"
 
-    # A fresh input starts step 3, which observes slow: its outcome renders into that step's
-    # prompt, and only then is the entry retired — the completion reaches history before it goes.
-    private.event.clear()
-    world.update("input", "poke")
-    assert private.event.wait(timeout=WAIT_TIMEOUT)
-    assert len(model.calls) == 3
+    # Finish step 2: the follow-up step runs for slow's completion, with no new input.
+    loop.call_soon_threadsafe(release_step2.set)
+    wait_until(lambda: len(model.calls) == 3)
+    assert _is_unregistered(world, "agent:command:c1")
     step3_observation = "".join(
         str(m.content) for m in model.calls[2] if isinstance(m, HumanMessage)
     )
     assert "Called slow() → slow-result" in step3_observation
     wait_until(lambda: _is_unregistered(world, "agent:command:c2"))
+    wait_until(lambda: private.texts == ["done", "ack"])
 
     agent.stop()
 
@@ -1274,9 +1268,9 @@ def test_burst_of_triggers_coalesces_into_one_step(loop, world, private):
     agent.stop()
 
 
-def test_zero_window_fires_immediately_and_drops_while_busy(loop, world, private):
-    # coalesce_window=0 is the pre-coalescing behavior: each trigger fires at once (no wait), and a
-    # trigger arriving while a step is in flight is dropped, not coalesced.
+def test_zero_window_fires_immediately_and_keeps_while_busy(loop, world, private):
+    # coalesce_window=0: each trigger fires at once (no wait), and a trigger arriving while a step
+    # is in flight is kept for the follow-up step, not coalesced into the one in flight.
     world.register(
         "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
     )
@@ -1299,13 +1293,16 @@ def test_zero_window_fires_immediately_and_drops_while_busy(loop, world, private
     assert started.wait(timeout=WAIT_TIMEOUT)
     assert time.monotonic() - t0 < 0.15  # no window wait, unlike the 0.2s default
 
-    world.update("input", "second")  # arrives while busy → dropped
+    world.update("input", "second")  # arrives while busy → kept
     time.sleep(0.2)
-    loop.call_soon_threadsafe(hold.set)
-    assert private.event.wait(timeout=WAIT_TIMEOUT)
-
     assert len(model.calls) == 1
-    assert len([r for r in agent._history if isinstance(r, ObservationRecord)]) == 1
+    loop.call_soon_threadsafe(hold.set)
+    wait_until(lambda: len(model.calls) == 2)
+    wait_until(
+        lambda: (
+            len([r for r in agent._history if isinstance(r, ObservationRecord)]) == 2
+        )
+    )
 
     agent.stop()
 
@@ -1348,9 +1345,10 @@ def test_bypass_coalescing_flushes_the_window_early(loop, world, private):
     agent.stop()
 
 
-def test_bypass_trigger_arriving_while_busy_is_still_dropped(loop, world, private):
-    # bypass_coalescing skips the *wait*, not the single-in-flight *drop*: an urgent trigger landing
-    # while a step is in flight is dropped like any other (barge-in/interruption is deferred).
+def test_bypass_trigger_arriving_while_busy_waits_for_the_step(loop, world, private):
+    # bypass_coalescing skips the *window*, not the step in flight: an urgent trigger landing while
+    # a step is in flight is kept like any other, for the follow-up step (interruption is
+    # deferred).
     world.register(
         "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
     )
@@ -1378,13 +1376,14 @@ def test_bypass_trigger_arriving_while_busy_is_still_dropped(loop, world, privat
     world.update("input", "go")
     assert started.wait(timeout=WAIT_TIMEOUT)  # step in flight → busy
 
-    world.update("urgent", "stop!")  # bypass, but busy → dropped
+    world.update("urgent", "stop!")  # bypass, but busy → kept
     time.sleep(0.2)
+    assert len(model.calls) == 1  # urgent did not start a concurrent step
     loop.call_soon_threadsafe(hold.set)
-    assert private.event.wait(timeout=WAIT_TIMEOUT)
-
-    assert len(model.calls) == 1  # urgent did not start a second step
-    assert len([r for r in agent._history if isinstance(r, ObservationRecord)]) == 1
+    wait_until(lambda: len(model.calls) == 2)  # it is answered by the follow-up step
+    assert "stop!" in "".join(
+        str(m.content) for m in model.calls[1] if isinstance(m, HumanMessage)
+    )
 
     agent.stop()
 
@@ -1685,7 +1684,7 @@ def _step(
     n_calls: int,
 ) -> None:
     """Trigger a step by updating `key` and wait until the model has been called n_calls times
-    and the reaction has ended — so the next `_step`'s trigger is not dropped as in-flight."""
+    and the reaction has ended — so the next `_step`'s trigger is not kept behind a step in flight."""
     world.update(key, value)
     wait_until(lambda: len(model.calls) >= n_calls and not agent._busy)
 
