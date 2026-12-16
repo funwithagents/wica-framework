@@ -1178,6 +1178,9 @@ class Agent:
         # step's end runs (loop thread only). See specs/agent.md ("Triggers that arrive during a
         # step").
         self._kept: list[_PendingTrigger] = []
+        # The (key, version) pairs the step in flight observed, once its snapshot is taken: a
+        # trigger for one of them is that step's, not kept (loop thread only).
+        self._step_observed: set[tuple[str, int]] = set()
         self._reaction_counter = 0
         # The reaction currently running _run_step, if any — read by _dispatch_command to stamp a
         # Command's reaction_id. None outside of _run_batch (loop thread only, so race-free).
@@ -1588,6 +1591,7 @@ class Agent:
         self._window_batch.clear()
         self._window_opened_at = None
         self._kept.clear()
+        self._step_observed = set()
 
     def cancel_command(self, call_id: str) -> None:
         try:
@@ -1633,6 +1637,11 @@ class Agent:
         arrived_at = now()
         _logger.debug("trigger received: %s", _describe_entry(entry))
         pending = _PendingTrigger(entry, arrived_at, contextvars.copy_context())
+        if self._busy and (entry.key, entry.current.id) in self._step_observed:
+            # The World writes a value before it dispatches its trigger, so the step in flight
+            # may have observed this version already: the trigger is that step's.
+            self._join_current_step(pending)
+            return
         if self._busy:
             # Kept for the one follow-up step this step's end runs, if its version still holds
             # then (_run_kept). bypass_coalescing skips the window, not this wait. A kept *command
@@ -1725,6 +1734,7 @@ class Agent:
             self._busy = False
             self._step_over.set()
             self._current_reaction = None
+            self._step_observed = set()
             ended_at = now()
             builder.span.set_attributes(
                 {
@@ -1827,7 +1837,14 @@ class Agent:
             self._next_chain = (
                 0  # something other than the Agent's own output woke this step
             )
-        self._append_observation()
+        self._step_observed = self._append_observation()
+        # Triggers kept between this step's window closing and its snapshot, for a version the
+        # snapshot holds, are this step's: it observed them.
+        seen = [p for p in self._kept if self._observed_by_step(p.entry)]
+        if seen:
+            self._kept = [p for p in self._kept if p not in seen]
+            for pending in seen:
+                self._join_current_step(pending)
         if (
             self._next_note is not None
             and self._next_note_reaction < builder.reaction_id
@@ -2861,7 +2878,23 @@ class Agent:
             )
         )
 
-    def _append_observation(self) -> None:
+    def _observed_by_step(self, entry: WorldEntry) -> bool:
+        return (entry.key, entry.current.id) in self._step_observed
+
+    def _join_current_step(self, pending: _PendingTrigger) -> None:
+        """Count a trigger the step in flight observed among that step's: on_trigger, and its
+        reaction record. See specs/agent.md ("Triggers that arrive during a step")."""
+        builder = self._current_reaction
+        _logger.debug(
+            "trigger (%s) already observed by the step in flight",
+            _describe_entry(pending.entry),
+        )
+        self.on_trigger.emit(pending.entry)
+        if builder is not None:
+            builder.triggers = (*builder.triggers, pending.trace())
+
+    def _append_observation(self) -> set[tuple[str, int]]:
+        """Append this step's Observation and return the (key, version) pairs it holds."""
         snapshot = self._world.get_prompt_snapshot()
         observed = [
             ObservedEntry(
@@ -2884,6 +2917,7 @@ class Agent:
             if self._is_terminal_command(item.entry):
                 _logger.debug("retiring completed command entry %r", item.entry.key)
                 self._cleanup_command_entry(item.entry.key)
+        return {(item.entry.key, item.entry.current.id) for item in observed}
 
     def _apply_history_window(self) -> None:
         """Cut the oldest reactions once history holds 2X of them, keeping the newest X (the

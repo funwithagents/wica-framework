@@ -725,6 +725,81 @@ def test_a_kept_trigger_lapses_when_its_version_is_gone(loop, world, private, ca
     agent.stop()
 
 
+def test_a_trigger_kept_before_the_snapshot_that_holds_it_is_that_steps(
+    loop, world, private
+):
+    # The World writes a value before it dispatches its trigger: here "a" is written while the
+    # step "input" starts, its trigger lands after the window closed, and the step's snapshot holds
+    # it. That step observed it: no follow-up step for it.
+    for key in ("input", "a"):
+        world.register(
+            key, str, serialize_fn=identity_serialize, triggers_llm_call=True
+        )
+    model = ProgrammableChatModel(respond=text_response("both seen"))
+    agent = make_agent(
+        model, world=world, loop=loop, coalesce_window=0, private_text=private
+    )
+    observed: list[str] = []
+    agent.on_trigger.subscribe(lambda entry: observed.append(entry.key))
+    lapsed: list[WorldEntry] = []
+    agent.on_trigger_dropped.subscribe(lapsed.append)
+    traces: list[ReactionTrace] = []
+    agent.on_reaction_ended.subscribe(traces.append)
+    agent.start()
+
+    def write_both() -> None:
+        world.update("input", "hello")
+        world.update("a", "also")
+
+    loop.call_soon_threadsafe(write_both)
+    assert private.event.wait(timeout=WAIT_TIMEOUT)
+    time.sleep(0.2)  # no follow-up step
+    assert len(model.calls) == 1
+    assert "also" in model.calls[0][-1].text
+    assert sorted(observed) == ["a", "input"]
+    assert sorted(t.key for t in traces[0].triggers) == ["a", "input"]
+    assert lapsed == []
+    agent.stop()
+
+
+def test_a_trigger_arriving_after_the_snapshot_that_holds_it_is_that_steps(
+    loop, world, private
+):
+    world.register(
+        "input", str, serialize_fn=identity_serialize, triggers_llm_call=True
+    )
+    world.register("b", str, serialize_fn=identity_serialize, triggers_llm_call=True)
+    # Written before the Agent listens, so in its first snapshot; its trigger dispatched, to
+    # nobody, before the Agent subscribes.
+    world.update("b", "already there")
+    for _ in range(3):
+        asyncio.run_coroutine_threadsafe(asyncio.sleep(0), loop).result(WAIT_TIMEOUT)
+    hold = asyncio.Event()
+    started = threading.Event()
+    model = ProgrammableChatModel(respond=_held_first_call(hold, started))
+    agent = make_agent(model, world=world, loop=loop, private_text=private)
+    observed: list[str] = []
+    agent.on_trigger.subscribe(lambda entry: observed.append(entry.key))
+    traces: list[ReactionTrace] = []
+    agent.on_reaction_ended.subscribe(traces.append)
+    agent.start()
+
+    world.update("input", "go")
+    assert started.wait(timeout=WAIT_TIMEOUT)
+    # "b"'s trigger, for the version the step in flight observed, lands late.
+    asyncio.run_coroutine_threadsafe(
+        agent._handle_trigger(world.get_entry("b")), loop
+    ).result(WAIT_TIMEOUT)
+    loop.call_soon_threadsafe(hold.set)
+    assert private.event.wait(timeout=WAIT_TIMEOUT)
+    time.sleep(0.2)  # no follow-up step
+    assert len(model.calls) == 1
+    assert observed == ["input", "b"]
+    wait_until(lambda: len(traces) == 1)
+    assert [t.key for t in traces[0].triggers] == ["input", "b"]
+    agent.stop()
+
+
 def test_the_follow_up_step_runs_after_a_failed_step(loop, world, private):
     world.register(
         "input", str, serialize_fn=identity_serialize, triggers_llm_call=True

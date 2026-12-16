@@ -187,6 +187,8 @@ def test_an_input_that_lapses_while_kept_is_dropped_and_a_kept_one_is_answered(
     run = TestRun(sut)
     try:
         run.set("prompt", "one")
+        # Once the first model call is in flight, so its snapshot holds neither of the next two.
+        wait_until(lambda: any(e.kind == "prompt" for e in run.timeline()))
         run.set("prompt", "two")
         run.set("prompt", "three")
         assert run.expect_private_text(contains="slow").ok
