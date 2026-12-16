@@ -18,7 +18,7 @@ The documentation of WICA, by what you want to do. The [README](../README.md) is
 | test my agent without a key or a network | [guides/testing.md](guides/testing.md): the scripted `fake` provider, the `TestRun` harness and its report, a scripted tester |
 | measure how fast it reacts, or see one trace end to end | [guides/latency-and-traces.md](guides/latency-and-traces.md): the reaction record, the measures, OpenTelemetry |
 | compare models on my application | [guides/benchmarking.md](guides/benchmarking.md): a `Target`, a matrix, scenarios, `wica.benchmark`'s runner and CLI |
-| know what v1 does not do yet | [guides/limits.md](guides/limits.md): one reaction at a time, dropped triggers, one output channel, lossy history bounds |
+| know what v1 does not do yet | [guides/limits.md](guides/limits.md): one reaction at a time, triggers that wait for it, one output channel, lossy history bounds |
 | find out why nothing happens, or why a call raises | [guides/troubleshooting.md](guides/troubleshooting.md): the checks for each symptom, routed to the page that explains it |
 | look up a name, a signature, an Event or an error | [reference/api.md](reference/api.md) |
 | look up a config field | [reference/configuration.md](reference/configuration.md) |

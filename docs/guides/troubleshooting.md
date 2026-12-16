@@ -16,7 +16,7 @@ The checks for each symptom, in the order to make them, each pointing at the pag
 
 - **Is the entry an Input?** Only an entry registered `triggers_llm_call=True` wakes the Agent; others are context the next step sees ([world-and-inputs.md](world-and-inputs.md#what-wakes-the-agent)). A `trigger_condition_fn` may have declined this update.
 - **Is the system running?** `update()` before `start()` or after `stop()` raises `RuntimeError("World is not running")` rather than doing nothing; a UI callback that fires after `stop()` fails the same way.
-- **Was the trigger dropped?** A trigger arriving while a step is in flight is dropped, not queued. Subscribe to `wica.on_agent_trigger_dropped`, or look for the `dropped` line in the logs ([limits.md](limits.md)).
+- **Did the trigger lapse?** A trigger arriving while a step is in flight waits for it, and lapses if its value is reset by its `ttl` or written again before then. Subscribe to `wica.on_agent_trigger_dropped`, or look for the `lapsed` line in the logs ([limits.md](limits.md)).
 - **Is it the window?** The first 200 ms after a trigger are the coalescing window; a reaction shorter than that is not possible by design ([world-and-inputs.md](world-and-inputs.md#bursts-are-coalesced)).
 - **Did the model decline?** A reaction whose record has `noop=True` (the model wrote `<noop/>` or called the `noop` tool, or wrote nothing at all: `outcome` is then `empty`) says and does nothing. Subscribe to `wica.on_agent_reaction_ended`, or open the reaction panel ([latency-and-traces.md](latency-and-traces.md)).
 - **Is there an output Command?** Without one, all the model's text is private and reaches only `wica.on_agent_private_text` ([commands.md](commands.md#make-your-agent-speak)).

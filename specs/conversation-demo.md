@@ -81,8 +81,9 @@ Five surfaces:
    one is retired at the very next step, so the transcript is where the outcome stays visible.
 
    So a turn reads as "input → (the robot thinks…) → the robot says X → the robot does Y". An input
-   that's *dropped* because a reasoning call is already in flight doesn't appear and gets no reply —
-   faithful to what actually happened.
+   that arrives while a reasoning call is in flight appears when the step after it observes it, and
+   is answered then; one that lapsed meanwhile (its value reset by its time-to-live) doesn't appear
+   and gets no reply — faithful to what actually happened.
 
    The transcript is **generic**: nothing in it knows the robot. It is the contrib's
    conversation panel ([gradio-contrib.md](gradio-contrib.md), "Component 3"); what it renders
@@ -144,8 +145,9 @@ Five surfaces:
 ### One reasoning call at a time (a visible v1 trait)
 
 The robot handles **one LLM reasoning call at a time**. An input that arrives while the model is
-currently thinking is **dropped rather than queued**. This is a real v1 Agent limitation, and the
-demo makes it observable on purpose so it reads as designed behaviour, not a bug.
+currently thinking **waits**: it is answered by the step that runs once the current one ends,
+together with anything else that arrived meanwhile, unless its value has lapsed by then. The demo
+makes the wait observable on purpose so it reads as designed behaviour, not a bug.
 
 A long-running Command is different: the reasoning step ends once the Command is dispatched, so
 the Command may continue in the background while a later input starts a new reasoning step. For

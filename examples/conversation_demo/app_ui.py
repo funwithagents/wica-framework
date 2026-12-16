@@ -166,9 +166,9 @@ def button_states(conversation: Conversation) -> tuple[bool, bool]:
 
 def _session_panels(running: Running) -> None:
     """The five surfaces of one running session. Input handlers only touch its World; the
-    transcript is fed by the agent's Events (a trigger shows up on the right once it actually
-    starts a step — a trigger dropped by the busy single-in-flight loop simply won't appear, and
-    no reply follows it), and the Speaking panel by `say` via the slot."""
+    transcript is fed by the agent's Events (a trigger shows up on the right once a step observes
+    it — one written while a step is in flight, with the step after; one that lapsed meanwhile
+    never appears, and no reply follows it), and the Speaking panel by `say` via the slot."""
     world = running.wica.world
     speaking = running.speaking
 
