@@ -68,7 +68,7 @@ def config_schema() -> dict[str, Any]:
         "title": "Agent",
         "schema": {
             "type": "object",
-            "required": ["agent"],
+            # Not required: a config without it is a Wica that builds no Agent (specs/setup.md).
             "properties": {
                 "agent": {
                     "type": "object",
@@ -350,12 +350,17 @@ _PROBES: dict[str, Callable[[AgentConfig, str | None, float], str]] = {
 }
 
 
+NO_AGENT_PROBE = "No agent is configured: there is no model to reach."
+
+
 def _run_probe(
     config: dict[str, Any], secrets: Mapping[str, str] | None, base_dir: str | None
 ) -> str:
     problems = wica_problems(config)
     if problems:
         raise _ProbeFailure(problems[0][1])
+    if "agent" not in config:
+        return NO_AGENT_PROBE
     agent = AgentConfig.from_dict(config["agent"], base_dir=base_dir)
     if agent.provider == FAKE_PROVIDER:
         return "The scripted fake needs nothing to run."

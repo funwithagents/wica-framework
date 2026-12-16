@@ -20,6 +20,7 @@ from wica.text_output import (
     is_tag_name,
     output_signature,
 )
+from tests.support import agent_of
 
 
 def parse(pieces: list[str], name: str | None = "say") -> tuple[Any, list[Any]]:
@@ -305,14 +306,16 @@ class Rig:
         wait_until(lambda: len(self.reactions) >= reactions)
 
     def assistant(self) -> list[Any]:
-        return [m.content for m in self.wica.agent._render_messages() if m.type == "ai"]
+        return [
+            m.content for m in agent_of(self.wica)._render_messages() if m.type == "ai"
+        ]
 
     def observations(self) -> list[str]:
         return [
             m.content
             if isinstance(m.content, str)
             else "".join(b.get("text", "") for b in m.content if isinstance(b, dict))
-            for m in self.wica.agent._render_messages()
+            for m in agent_of(self.wica)._render_messages()
             if m.type == "human"
         ]
 
@@ -342,7 +345,8 @@ def test_a_tag_is_delivered_with_its_attribute_and_text_outside_is_private(
     # History keeps what the model wrote, as text: no tool call stands for the speech.
     assert r.assistant() == ['hmm <say emotion="happy">Hello!</say>']
     assert (
-        "say" not in r.wica.agent.commands and r.wica.agent.output_command_name == "say"
+        "say" not in agent_of(r.wica).commands
+        and agent_of(r.wica).output_command_name == "say"
     )
     time.sleep(0.2)
     assert len(r.reactions) == 1  # the end of the output woke nothing
@@ -391,7 +395,7 @@ def test_noop_does_nothing_and_is_not_a_tool(rig: Callable[..., Rig]) -> None:
     assert r.reactions[0].noop and r.reactions[0].outcome == "ok"
     assert r.said == [] and r.commands == [] and r.private == []
     assert r.assistant() == ["<noop/>"]  # the choice stays visible in history
-    assert set(r.wica.agent.commands) == {"cancel_command"}
+    assert set(agent_of(r.wica).commands) == {"cancel_command"}
     r.hear("another", 2)
     assert r.reactions[1].noop and r.reactions[1].outcome == "empty"
 
@@ -403,8 +407,8 @@ def test_an_agent_without_an_output_command_keeps_its_text_private(
     r.hear("hi", 1)
     assert r.private == ["Just thinking <say>aloud</say>."]
     assert r.commands == [] and r.reactions[0].noop  # nothing reached anyone
-    assert "<say>" not in r.wica.agent.system_prompt
-    assert "Nobody reads the text you write" in r.wica.agent.system_prompt
+    assert "<say>" not in agent_of(r.wica).system_prompt
+    assert "Nobody reads the text you write" in agent_of(r.wica).system_prompt
 
 
 def test_a_note_wakes_one_step_that_sees_it_once(rig: Callable[..., Rig]) -> None:
@@ -454,7 +458,7 @@ def test_the_note_can_be_turned_off(rig: Callable[..., Rig]) -> None:
     wait_until(lambda: len(r.said) == 1)
     time.sleep(0.2)
     assert len(r.reactions) == 1
-    assert "<next>" not in r.wica.agent.system_prompt
+    assert "<next>" not in agent_of(r.wica).system_prompt
 
 
 def test_speaking_again_cuts_off_the_running_output_and_history_keeps_what_was_heard(
@@ -506,7 +510,7 @@ def test_a_cancelled_output_keeps_only_what_was_heard(rig: Callable[..., Rig]) -
     # Cancel while it speaks: before its text is read, nothing is heard yet to keep.
     assert r.speaking.wait(5.0)
     for call_id in r.reactions[0].command_call_ids:
-        r.wica.agent.cancel_command(call_id)
+        agent_of(r.wica).cancel_command(call_id)
     wait_until(lambda: r.assistant() == ["aside <say>Once </say>"])
 
 
@@ -551,7 +555,7 @@ def test_the_output_command_is_validated_when_set() -> None:
         for bad in (noop, stream_sync, needs):
             with pytest.raises(ValueError):
                 wica.set_output_command(bad)
-        assert wica.agent.output_command_name is None
+        assert agent_of(wica).output_command_name is None
     finally:
         wica.close()
 
@@ -618,7 +622,7 @@ def test_a_cancelled_noted_output_does_not_trigger_a_step(
     r.wica.on_agent_command_ended.subscribe(ended.append)
     r.delay = 5.0
     r.hear("story", 1)
-    r.wica.agent.cancel_command(r.reactions[0].command_call_ids[0])
+    agent_of(r.wica).cancel_command(r.reactions[0].command_call_ids[0])
     wait_until(lambda: len(ended) == 1)
     assert (ended[0].state, ended[0].triggers_step) == ("cancelled", False)
 
@@ -657,7 +661,7 @@ def test_an_outputs_record_goes_with_its_entry(rig: Callable[..., Rig]) -> None:
     wait_until(lambda: r.said == [("One.", "neutral")])
     r.hear("again", 2)  # the next step observes the finished output and removes it
     assert not r.wica.world.is_registered(f"agent:command:{first}")
-    assert f"agent:command:{first}" not in r.wica.agent._output_wake
+    assert f"agent:command:{first}" not in agent_of(r.wica)._output_wake
 
 
 def test_every_command_is_reported_started_then_issued(rig: Callable[..., Rig]) -> None:

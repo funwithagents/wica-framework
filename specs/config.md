@@ -17,7 +17,7 @@ A **framework config** is the plain data used to start WICA — or at least an A
 
 ### Framework-level, not just agent-level
 
-The config is a **top-level framework object** with an `agent` field, not a bare `AgentConfig`. Its dictionary/JSON representation therefore has an `agent` block at the root. Today that is the only block, but nesting from the start means later concerns (World seeding, Command wiring, multiple agents) can be added as sibling fields without reshaping every existing representation. The top-level object is `WicaConfig`.
+The config is a **top-level framework object** with an `agent` field, not a bare `AgentConfig`. Its dictionary/JSON representation therefore has an `agent` block at the root. The block is optional: see "A config without an `agent` block". Today that is the only block, but nesting from the start means later concerns (World seeding, Command wiring, multiple agents) can be added as sibling fields without reshaping every existing representation. The top-level object is `WicaConfig`.
 
 ```json
 {
@@ -44,6 +44,15 @@ The config is a **top-level framework object** with an `agent` field, not a bare
 | `stream_output` | `agent` | no (default `null`) | Boolean or `null`: whether an output is delivered while the response streams (`true`) or only once the whole response has passed the response guards (`false`, every response guarded, the first words waiting for the whole response); `null` for the output mode's default, streamed with the tag and held with the output Command as a tool call, where `true` is not supported yet (`set_output_command` raises) — see [agent.md](agent.md), "Output: tags in the model's text" |
 | `max_next_steps` | `agent` | no (default `1`) | Non-negative integer or `null`: how many steps in a row the model's `<next>` note may wake, when its output ends, before something other than the Agent's own output triggers a step — see [agent.md](agent.md), "Continuing after an output". Past it the note is still shown at the next step, but the end of the output wakes nothing. `0` turns the mechanism off (the primer does not teach `<next>` and no output wakes a step); `null` removes the cap. Read only with an output Command: without one there is no output to wake a step |
 | `hf_provider` | `agent` | no (default `"auto"`) | **Only** for `provider: "huggingface-hub"`: the Hub Inference **backend** provider (`auto`/`fireworks-ai`/`together`/…), forwarded to `HuggingFaceEndpoint(provider=…)`. Ignored by other providers (see "Providers") |
+
+### A config without an `agent` block
+
+The `agent` block is **optional**. A config without it describes a `Wica` that builds no Agent ([wica.md](wica.md), "A `Wica` without an Agent"): the World and its loop, driven by something the application builds itself.
+
+- **The object**: `WicaConfig.agent` is `AgentConfig | None`, `None` by default. `WicaConfig()` and `WicaConfig(agent=None)` are valid.
+- **The loaders**: a mapping without the `agent` key parses to `WicaConfig(agent=None)`; `{}` is the smallest valid config. `"agent": null` is refused (`"config: 'agent' must be an object"`), and so is an empty `"agent": {}`, which is an agent block missing its required `provider`: a config says it has no Agent by leaving the block out, never by emptying it.
+- **Unknown keys are still refused**, so a misspelt `agent` key is reported as unknown instead of being read as "no Agent".
+- **Nothing is resolved**: with no block there is no provider, no extra to import and no key to look up.
 
 ### Providers
 
@@ -146,7 +155,7 @@ A config **never holds a key**: it names the environment variable that does, so 
 
 The config is consumed through the `Wica` facade (see [wica.md](wica.md)), which owns the World+Agent it builds:
 
-- `WicaConfig(agent=AgentConfig(...))` constructs the plain objects directly when Python owns the settings. It runs the invariant check but not the loaders' shape validation.
+- `WicaConfig(agent=AgentConfig(...))` constructs the plain objects directly when Python owns the settings. It runs the invariant check but not the loaders' shape validation. `WicaConfig()` is the config without an Agent ("A config without an `agent` block").
 - `WicaConfig.from_dict(data, base_dir=...)` parses and validates a WICA-shaped mapping, optionally locating relative paths against the caller-supplied directory. A larger application passes its WICA subsection rather than unrelated sibling settings.
 - `WicaConfig.from_json(text, base_dir=...)` parses and validates that same shape from a JSON **string**, taking the same optional `base_dir` as `from_dict` (a string carries no location of its own).
 - `WicaConfig.from_json_file(path)` reads a dedicated JSON **file**, then parses it via `from_json` with the base directory derived from the JSON file's location.

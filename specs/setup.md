@@ -96,7 +96,7 @@ Messages keep the `agent: ` prefix: `"agent: 'history_reactions' must be an inte
 
 `config_schema()["schema"]`:
 
-- **The root** — an object with one required property, `agent`.
+- **The root** — an object with one property, `agent`, **not required**: a config without it is the one of a `Wica` that builds no Agent ([config.md](config.md), "A config without an `agent` block"), and `check_config` accepts it. An application that cannot run without an Agent says so itself (the conversation demo does: [conversation-demo.md](conversation-demo.md)).
 - **`agent`** — titled **"Provider"**, with a description saying what it chooses; the common fields as its `properties` (none required), and one `oneOf` branch per known provider, in the table's order. Each branch has the title `"<Title> (<kind>)"` ("Anthropic (hosted)", "Scripted fake (fixture)"), `provider` as a `const`, and its own fields; its `required` is `provider` plus its own required fields (`model`, and `base_url` for the compatible server). Switching provider in a form drops the old branch's fields: `model` is emptied, to be filled again for the new provider (no provider suggests a default model), and `api_key_env` goes back to the new provider's default.
 - **`api_key_env`** carries `x-secret-env` and, where the provider has one, the default variable, so the Secrets tab lists it for a fresh config.
 - A renamed provider has no branch: the schema offers current names only, `check_config` still accepts the old one.
@@ -107,6 +107,8 @@ Asked only about a config `check_config` accepts. Every item is **required** (a 
 
 1. **The extra** — `extra:wica[<extra>]`, titled `"<Title> extra"`, never preparable: `ready` ("Installed.") when the provider's packages import (the imports are tried, not looked up: a broken install shows), else `missing` with the install hint `build_chat_model` raises (one home: `import_provider`). `fake` and an unknown provider have none.
 2. **The key** — `key:<VARIABLE>`, for the variable `api_key_env` names or, absent, the provider's default; `ready` when set and non-empty in the environment, else `missing` with a sentence naming the variable. None for `fake`, nor for a provider without a default when no variable is named.
+A config without an `agent` block has **no items**: no extra, no key.
+
 The persona is not configuration ([config.md](config.md), "No persona in the config"), so there is no prompt-file item: an application whose own config names a persona file checks it itself.
 
 Local and fast: no network, nothing built.
@@ -117,6 +119,7 @@ The **light call** rule: one authenticated, free request per provider, checking 
 
 | Provider | Call | `ok` when |
 |---|---|---|
+| no `agent` block | none | at once: "No agent is configured: there is no model to reach." |
 | `fake` | none | at once: "The scripted fake needs nothing to run." |
 | `anthropic` | the SDK's `models.retrieve(model)` | the model is found |
 | `openai` | `models.retrieve(model)` | the model is found |

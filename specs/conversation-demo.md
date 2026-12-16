@@ -290,7 +290,10 @@ Start, so from a file a hand edit runs at the next Stop and Start.
   (`examples/conversation_demo/session.py`, `Conversation`). **Start** checks the saved config
   (`AppModel.blockers`: its problems, then every required item the machine is missing — the
   extra and the key; WICA has no other kind) and does not start while there are
-  any (the status line shows them); otherwise it builds the session from `model.used_config(saved)["wica"]` with the
+  any (the status line shows them). **The demo needs an Agent**: a saved config without an
+  `agent` block, which the framework accepts ([config.md](config.md), "A config without an
+  `agent` block"), is one more blocker of the demo's own, "this demo needs an `agent` block:
+  choose a provider in Setup"; otherwise it builds the session from `model.used_config(saved)["wica"]` with the
   source's directory as `base_dir`. A build that still fails is said on the page and leaves nothing running.
   **Stop** stops and closes the Wica. The config is
   locked from Start until the close has finished (`AppModel(..., locked=conversation.locked)`), so

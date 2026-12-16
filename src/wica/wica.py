@@ -21,8 +21,11 @@ __all__ = ["Wica"]
 class Wica:
     """The framework's single entry point.
 
-    A ``Wica`` owns exactly one ``World`` and one ``Agent`` — constructed together from a
-    ``WicaConfig`` and wired to each other — plus the single asyncio event loop they both run on.
+    A ``Wica`` owns exactly one ``World`` and, unless its config has no ``agent`` block, one
+    ``Agent`` — constructed together from a ``WicaConfig`` and wired to each other — plus the
+    single asyncio event loop they both run on. Without an Agent it is the World, the loop and
+    their lifecycle, and its agent Events are its own, emitted by whatever drives the World (see
+    specs/wica.md, "A `Wica` without an Agent").
     It drives their restartable ``start()``/``stop()`` lifecycle, owns terminal ``close()``, and
     surfaces the World's and Agent's instrumentation ``Event``s as one multi-subscriber surface.
     See specs/wica.md.
@@ -36,7 +39,7 @@ class Wica:
         loop: asyncio.AbstractEventLoop,
         owns_loop: bool,
         world: World,
-        agent: Agent,
+        agent: Agent | None,
     ) -> None:
         self._loop = loop
         self._owns_loop = owns_loop
@@ -52,19 +55,33 @@ class Wica:
         # Surface the World's and Agent's Events directly — the *same* objects, no adapters or emit
         # shims. Subscribing on Wica is subscribing on the underlying World/Agent; Event.emit's
         # per-subscriber isolation guards each. See specs/wica.md ("Events are surfaced, not
-        # adapted").
+        # adapted"). Without an Agent they are the Wica's own, for whatever drives the World to
+        # emit on (specs/wica.md, "A `Wica` without an Agent").
         self.on_world_trigger: Event[WorldEntry] = world.on_trigger
-        self.on_agent_trigger: Event[WorldEntry] = agent.on_trigger
-        self.on_agent_prompt: Event[list[BaseMessage]] = agent.on_prompt
-        self.on_agent_response_rejected: Event[ResponseRejection] = (
-            agent.on_response_rejected
-        )
-        self.on_agent_command: Event[CommandIssued] = agent.on_command
-        self.on_agent_command_started: Event[CommandIssued] = agent.on_command_started
-        self.on_agent_private_text: Event[str] = agent.on_private_text
-        self.on_agent_reaction_ended: Event[ReactionTrace] = agent.on_reaction_ended
-        self.on_agent_trigger_dropped: Event[WorldEntry] = agent.on_trigger_dropped
-        self.on_agent_command_ended: Event[CommandTrace] = agent.on_command_ended
+        if agent is not None:
+            self.on_agent_trigger: Event[WorldEntry] = agent.on_trigger
+            self.on_agent_prompt: Event[list[BaseMessage]] = agent.on_prompt
+            self.on_agent_response_rejected: Event[ResponseRejection] = (
+                agent.on_response_rejected
+            )
+            self.on_agent_command: Event[CommandIssued] = agent.on_command
+            self.on_agent_command_started: Event[CommandIssued] = (
+                agent.on_command_started
+            )
+            self.on_agent_private_text: Event[str] = agent.on_private_text
+            self.on_agent_reaction_ended: Event[ReactionTrace] = agent.on_reaction_ended
+            self.on_agent_trigger_dropped: Event[WorldEntry] = agent.on_trigger_dropped
+            self.on_agent_command_ended: Event[CommandTrace] = agent.on_command_ended
+        else:
+            self.on_agent_trigger = Event()
+            self.on_agent_prompt = Event()
+            self.on_agent_response_rejected = Event()
+            self.on_agent_command = Event()
+            self.on_agent_command_started = Event()
+            self.on_agent_private_text = Event()
+            self.on_agent_reaction_ended = Event()
+            self.on_agent_trigger_dropped = Event()
+            self.on_agent_command_ended = Event()
 
     @classmethod
     def init(
@@ -100,12 +117,18 @@ class Wica:
             loop = asyncio.new_event_loop()
         try:
             world = World(loop)
-            agent = Agent(
-                config.agent,
-                world=world,
-                loop=loop,
-                coalesce_window=coalesce_window,
-                secrets=secrets,
+            # No `agent` block, no Agent: no model built, no key resolved (specs/wica.md, "A
+            # `Wica` without an Agent").
+            agent = (
+                None
+                if config.agent is None
+                else Agent(
+                    config.agent,
+                    world=world,
+                    loop=loop,
+                    coalesce_window=coalesce_window,
+                    secrets=secrets,
+                )
             )
         except BaseException:
             # Construction failed before a Wica could be returned to own this resource.
@@ -152,9 +175,11 @@ class Wica:
                 self._loop_thread.start()
             try:
                 self.world.start()
-                self.agent.start()
+                if self.agent is not None:
+                    self.agent.start()
             except BaseException:
-                self.agent.stop()
+                if self.agent is not None:
+                    self.agent.stop()
                 self.world.stop()
                 self._stop_owned_loop_thread()
                 raise
@@ -171,7 +196,8 @@ class Wica:
         with self._lifecycle_lock:
             if not self._running:
                 return
-            self.agent.stop()
+            if self.agent is not None:
+                self.agent.stop()
             self.world.stop()
             self._stop_owned_loop_thread()
             self._running = False
@@ -210,54 +236,65 @@ class Wica:
             self._loop_thread.join()
         self._loop_thread = None
 
+    def _require_agent(self, method: str) -> Agent:
+        """The Agent, for one of its setup methods; without one, ``RuntimeError`` naming the
+        method. Never a silent no-op: a Command registered nowhere would be lost (specs/wica.md,
+        "A `Wica` without an Agent")."""
+        if self.agent is None:
+            raise RuntimeError(
+                f"this Wica has no Agent: {method}() is the Agent's; register it on what "
+                "drives the World instead"
+            )
+        return self.agent
+
     def register_command(self, fn: Callable[..., Any] | Command) -> None:
         """Register a Command — delegates verbatim to ``agent.register_command``. One argument, a
         callable or a ``Command`` (override name/description via ``Command(fn, name=…, …)``). The one
         command-side convenience mirrored onto ``Wica`` (see specs/wica.md, "Command registration is
         delegated"). Command names are unique and ``noop``/``cancel_command`` are reserved: a
         duplicate or reserved name raises ``ValueError`` (see specs/commands.md)."""
-        self.agent.register_command(fn)
+        self._require_agent("register_command").register_command(fn)
 
     def unregister_command(self, name: str) -> None:
         """Remove a registered Command by name — delegates to ``agent.unregister_command``. A call
         already issued runs to its end; a reserved or unregistered name raises ``ValueError``
         (see specs/commands.md, "Removing a Command")."""
-        self.agent.unregister_command(name)
+        self._require_agent("unregister_command").unregister_command(name)
 
     def set_persona_prompt(self, text: str) -> None:
         """Set the persona, the text that opens the system prompt — delegates to
         ``agent.set_persona_prompt`` (see specs/agent.md, "The persona")."""
-        self.agent.set_persona_prompt(text)
+        self._require_agent("set_persona_prompt").set_persona_prompt(text)
 
     @property
     def persona_prompt(self) -> str:
         """The persona as last set (= ``agent.persona_prompt``)."""
-        return self.agent.persona_prompt
+        return "" if self.agent is None else self.agent.persona_prompt
 
     def add_prompt_section(self, name: str, text: str) -> None:
         """Add a named section to the system prompt, after the persona — delegates to
         ``agent.add_prompt_section`` (see specs/agent.md, "Prompt sections")."""
-        self.agent.add_prompt_section(name, text)
+        self._require_agent("add_prompt_section").add_prompt_section(name, text)
 
     def update_prompt_section(self, name: str, text: str) -> None:
         """Replace a prompt section's text, keeping its place — delegates to
         ``agent.update_prompt_section``."""
-        self.agent.update_prompt_section(name, text)
+        self._require_agent("update_prompt_section").update_prompt_section(name, text)
 
     def remove_prompt_section(self, name: str) -> None:
         """Remove a prompt section by name — delegates to ``agent.remove_prompt_section``."""
-        self.agent.remove_prompt_section(name)
+        self._require_agent("remove_prompt_section").remove_prompt_section(name)
 
     @property
     def prompt_sections(self) -> Mapping[str, str]:
         """The prompt sections by name, in prompt order (= ``agent.prompt_sections``)."""
-        return self.agent.prompt_sections
+        return {} if self.agent is None else self.agent.prompt_sections
 
     @property
     def response_guards(self) -> Mapping[str, ResponseGuard]:
         """The Agent's response guards by name, in run order (= ``agent.response_guards``). See
         specs/agent.md ("Response guards")."""
-        return self.agent.response_guards
+        return {} if self.agent is None else self.agent.response_guards
 
     def add_response_guard(
         self, guard: ResponseGuard, *, name: str | None = None
@@ -265,12 +302,12 @@ class Wica:
         """**Experimental** — delegates to ``agent.add_response_guard``: add a guard that checks every
         model response before it is used (``None`` accepts, a ``wica.guards.Retry`` rejects and the
         model is called again, up to ``max_retries``). See specs/agent.md ("Response guards")."""
-        self.agent.add_response_guard(guard, name=name)
+        self._require_agent("add_response_guard").add_response_guard(guard, name=name)
 
     def remove_response_guard(self, name: str) -> None:
         """Remove a response guard by name, a default one included — delegates to
         ``agent.remove_response_guard``."""
-        self.agent.remove_response_guard(name)
+        self._require_agent("remove_response_guard").remove_response_guard(name)
 
     def set_output_command(
         self,
@@ -286,4 +323,6 @@ class Wica:
         already-registered name, or a signature that cannot be an output's, raises
         ``ValueError``. See specs/wica.md ("Output wiring is delegated"), specs/agent.md
         ("Output wiring", "The output Command as a tool call")."""
-        self.agent.set_output_command(fn, as_tool=as_tool, force=force)
+        self._require_agent("set_output_command").set_output_command(
+            fn, as_tool=as_tool, force=force
+        )

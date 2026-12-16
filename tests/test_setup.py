@@ -19,6 +19,7 @@ from app_setup.contract import check_contract
 
 from wica import setup
 from wica.config import PROVIDERS, ConfigError, WicaConfig
+from tests.support import agent_config_of
 
 _ROOT = Path(__file__).resolve().parent.parent
 
@@ -171,7 +172,6 @@ def test_every_extra_a_provider_names_is_declared() -> None:
 
 PROBLEMS = [
     ([], ""),
-    ({}, "/agent"),
     ({"agent": 3}, "/agent"),
     ({**_block(), "bogus": 1}, "/bogus"),
     (_block(api_key="sk-x"), "/agent/api_key"),
@@ -247,7 +247,7 @@ def test_a_config_the_loader_accepts_has_no_problem(config: dict[str, Any]) -> N
 def test_every_example_config_loads_from_its_file() -> None:
     for path in sorted((_ROOT / "examples" / "configs").glob("*.json")):
         config = WicaConfig.from_json_file(path)
-        assert config.agent.provider, path.name
+        assert agent_config_of(config).provider, path.name
 
 
 # --- No provider imported --------------------------------------------------------------------
@@ -425,6 +425,26 @@ def test_options_have_nothing_to_offer() -> None:
 
 
 # --- probe ------------------------------------------------------------------------------------
+
+
+def test_a_config_without_an_agent_block_is_valid_and_needs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A Wica that builds no Agent (specs/setup.md): no problem, no item, and a probe that sends
+    # nothing. Any network call would fail the test.
+    def no_network(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the probe reached the network")
+
+    monkeypatch.setattr("httpx.Client.send", no_network)
+    schema = setup.config_schema()["schema"]
+
+    assert "agent" not in schema.get("required", [])
+    assert setup.check_config({}) == []
+    assert setup.check_setup({}) == []
+    assert setup.required_extras({}) == []
+    result = setup.probe({})
+    assert result["ok"] is True
+    assert result["message"] == "No agent is configured: there is no model to reach."
 
 
 def test_probe_on_the_fake_is_ok_at_once() -> None:

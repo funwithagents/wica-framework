@@ -15,6 +15,7 @@ from wica.config import (
     WicaConfig,
     resolve_api_key,
 )
+from tests.support import agent_config_of
 
 
 def _agent_dict(**overrides: Any) -> dict[str, Any]:
@@ -35,11 +36,11 @@ def _wica_dict(**agent_overrides: Any) -> dict[str, Any]:
 
 def test_wica_config_from_dict_happy_path():
     cfg = WicaConfig.from_dict(_wica_dict(model_kwargs={"temperature": 0.5}))
-    assert cfg.agent.provider == "anthropic"
-    assert cfg.agent.model == "claude-sonnet-5"
+    assert agent_config_of(cfg).provider == "anthropic"
+    assert agent_config_of(cfg).model == "claude-sonnet-5"
     # The key variable is a reference, kept unresolved (None: the provider's default).
-    assert cfg.agent.api_key_env is None
-    assert cfg.agent.model_kwargs == {"temperature": 0.5}
+    assert agent_config_of(cfg).api_key_env is None
+    assert agent_config_of(cfg).model_kwargs == {"temperature": 0.5}
 
 
 # --- no persona in the config: the application sets it on the Agent ---------------------
@@ -67,16 +68,16 @@ def test_from_json_file_reads_the_file(tmp_path: Path):
     config_path.write_text(json.dumps(_wica_dict()))
 
     cfg = WicaConfig.from_json_file(config_path)
-    assert cfg.agent.model == "claude-sonnet-5"
+    assert agent_config_of(cfg).model == "claude-sonnet-5"
 
 
 def test_from_json_parses_string():
     cfg = WicaConfig.from_json(
         json.dumps(_wica_dict(model_kwargs={"temperature": 0.5}))
     )
-    assert cfg.agent.provider == "anthropic"
-    assert cfg.agent.model == "claude-sonnet-5"
-    assert cfg.agent.model_kwargs == {"temperature": 0.5}
+    assert agent_config_of(cfg).provider == "anthropic"
+    assert agent_config_of(cfg).model == "claude-sonnet-5"
+    assert agent_config_of(cfg).model_kwargs == {"temperature": 0.5}
 
 
 def test_from_json_invalid_json_raises_config_error():
@@ -223,9 +224,26 @@ def test_model_kwargs_wrong_type_raises():
         AgentConfig.from_dict(_agent_dict(model_kwargs="not-a-dict"))
 
 
-def test_missing_agent_block_raises():
-    with pytest.raises(ConfigError, match="agent"):
-        WicaConfig.from_dict({})
+# --- A config without an `agent` block (specs/config.md) ----------------------------------------
+
+
+def test_a_config_without_an_agent_block_has_no_agent():
+    assert WicaConfig.from_dict({}).agent is None
+    assert WicaConfig.from_json("{}").agent is None
+    assert WicaConfig().agent is None
+
+
+def test_an_agent_block_set_to_null_or_left_empty_is_refused():
+    # No Agent is said by leaving the block out, never by emptying it.
+    with pytest.raises(ConfigError, match="'agent' must be an object"):
+        WicaConfig.from_dict({"agent": None})
+    with pytest.raises(ConfigError, match="provider"):
+        WicaConfig.from_dict({"agent": {}})
+
+
+def test_a_misspelt_agent_key_is_unknown_not_a_config_without_an_agent():
+    with pytest.raises(ConfigError, match="unknown key 'agnet'"):
+        WicaConfig.from_dict({"agnet": {"provider": "fake", "model": "x"}})
 
 
 # --- Resolution happens at build (build_chat_model) -------------------------------------
@@ -374,7 +392,7 @@ def test_history_reactions_parsed_from_dict_and_json():
         AgentConfig.from_dict(_agent_dict(history_reactions=3)).history_reactions == 3
     )
     cfg = WicaConfig.from_json(json.dumps(_wica_dict(history_reactions=12)))
-    assert cfg.agent.history_reactions == 12
+    assert agent_config_of(cfg).history_reactions == 12
 
 
 @pytest.mark.parametrize("value", [0, -1, "3", True, 2.5])
@@ -396,9 +414,11 @@ def test_history_budget_and_context_window_default_to_off():
 
 
 def test_history_budget_and_context_window_parsed():
-    cfg = WicaConfig.from_json(
-        json.dumps(_wica_dict(history_budget=0.6, context_window=128000))
-    ).agent
+    cfg = agent_config_of(
+        WicaConfig.from_json(
+            json.dumps(_wica_dict(history_budget=0.6, context_window=128000))
+        )
+    )
     assert cfg.history_budget == 0.6 and cfg.context_window == 128000
     assert AgentConfig.from_dict(_agent_dict(history_budget=1)).history_budget == 1.0
     # The window alone is accepted (and unused without a budget).
@@ -432,7 +452,9 @@ def test_model_timeout_defaults_to_ten_seconds():
 
 
 def test_model_timeout_parsed_and_null_removes_it():
-    cfg = WicaConfig.from_json(json.dumps(_wica_dict(model_timeout=2.5))).agent
+    cfg = agent_config_of(
+        WicaConfig.from_json(json.dumps(_wica_dict(model_timeout=2.5)))
+    )
     assert cfg.model_timeout == 2.5
     assert AgentConfig.from_dict(_agent_dict(model_timeout=30)).model_timeout == 30.0
     assert AgentConfig.from_dict(_agent_dict(model_timeout=None)).model_timeout is None
@@ -455,7 +477,7 @@ def test_max_retries_defaults_to_one():
 
 
 def test_max_retries_parsed_and_zero_accepted():
-    cfg = WicaConfig.from_json(json.dumps(_wica_dict(max_retries=3))).agent
+    cfg = agent_config_of(WicaConfig.from_json(json.dumps(_wica_dict(max_retries=3))))
     assert cfg.max_retries == 3
     assert AgentConfig.from_dict(_agent_dict(max_retries=0)).max_retries == 0
 
@@ -477,7 +499,9 @@ def test_max_next_steps_defaults_to_one():
 
 
 def test_max_next_steps_parsed_zero_turns_it_off_and_null_removes_the_cap():
-    cfg = WicaConfig.from_json(json.dumps(_wica_dict(max_next_steps=3))).agent
+    cfg = agent_config_of(
+        WicaConfig.from_json(json.dumps(_wica_dict(max_next_steps=3)))
+    )
     assert cfg.max_next_steps == 3
     assert AgentConfig.from_dict(_agent_dict(max_next_steps=0)).max_next_steps == 0
     assert (
@@ -740,8 +764,8 @@ def test_configs_are_frozen():
         cfg.agent.model = "b"  # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.agent = cfg.agent  # type: ignore[misc]
-    variant = dataclasses.replace(cfg.agent, model="b")
-    assert variant.model == "b" and cfg.agent.model == "m"
+    variant = dataclasses.replace(agent_config_of(cfg), model="b")
+    assert variant.model == "b" and agent_config_of(cfg).model == "m"
 
 
 # --- provider names and base_url --------------------------------------------------------
@@ -762,7 +786,7 @@ def test_an_old_provider_name_loads_as_the_new_one_with_a_warning(
         loaded = WicaConfig.from_dict(_wica_dict(provider=old))
         direct = AgentConfig(provider=old, model="m")
 
-    assert loaded.agent.provider == new
+    assert agent_config_of(loaded).provider == new
     assert direct.provider == new
     warnings = [r.getMessage() for r in caplog.records if r.name == "wica.config"]
     assert len(warnings) == 2
@@ -772,8 +796,8 @@ def test_an_old_provider_name_loads_as_the_new_one_with_a_warning(
 def test_a_current_provider_name_logs_nothing(caplog: pytest.LogCaptureFixture):
     with caplog.at_level("WARNING", logger="wica.config"):
         cfg = WicaConfig.from_dict(_wica_dict(provider="gemini"))
-        dataclasses.replace(cfg.agent, model="other")
-    assert cfg.agent.provider == "gemini"
+        dataclasses.replace(agent_config_of(cfg), model="other")
+    assert agent_config_of(cfg).provider == "gemini"
     assert [r for r in caplog.records if r.name == "wica.config"] == []
 
 
@@ -785,8 +809,8 @@ def test_base_url_is_loaded_for_the_compatible_provider():
             )
         )
     )
-    assert cfg.agent.provider == _COMPATIBLE
-    assert cfg.agent.base_url == "http://127.0.0.1:8080/v1"
+    assert agent_config_of(cfg).provider == _COMPATIBLE
+    assert agent_config_of(cfg).base_url == "http://127.0.0.1:8080/v1"
 
 
 def test_the_compatible_provider_needs_a_base_url():
@@ -837,7 +861,7 @@ def test_openai_keeps_base_url_in_model_kwargs():
     cfg = WicaConfig.from_dict(
         _wica_dict(provider="openai", model_kwargs={"base_url": "http://proxy/v1"})
     )
-    assert cfg.agent.model_kwargs == {"base_url": "http://proxy/v1"}
+    assert agent_config_of(cfg).model_kwargs == {"base_url": "http://proxy/v1"}
 
 
 # --- stream_output field ------------------------------------------------------------------
@@ -847,7 +871,9 @@ def test_stream_output_defaults_to_the_mode_and_parses_a_boolean():
     # Unset: the output mode's default (streamed with tags, not with the output as a tool).
     assert AgentConfig.from_dict(_agent_dict()).stream_output is None
     assert AgentConfig(provider="fake", model="x").stream_output is None
-    cfg = WicaConfig.from_json(json.dumps(_wica_dict(stream_output=False))).agent
+    cfg = agent_config_of(
+        WicaConfig.from_json(json.dumps(_wica_dict(stream_output=False)))
+    )
     assert cfg.stream_output is False
     assert AgentConfig.from_dict(_agent_dict(stream_output=True)).stream_output is True
     assert AgentConfig.from_dict(_agent_dict(stream_output=None)).stream_output is None

@@ -10,7 +10,7 @@ from typing import Any, NoReturn
 import pytest
 from langchain_core.language_models import BaseChatModel
 
-from wica import Wica
+from wica import Agent, Wica
 from wica.agent import build_chat_model
 from wica.config import AgentConfig, ConfigError, MissingSecretError, WicaConfig
 from wica.content import Content, TextPart
@@ -159,7 +159,7 @@ def skip_if_rate_limited(config_path: Path) -> None:
 def load_agent_config(config_path: Path) -> AgentConfig:
     """Load the e2e config's Agent block (inert — validates only, reads no env/files). The api
     key resolves later, at build; the skip-when-unset lives in the build helpers below."""
-    return load_e2e_config(config_path).wica.agent
+    return agent_config_of(load_e2e_config(config_path).wica)
 
 
 def real_chat_model(config_path: Path) -> BaseChatModel:
@@ -200,7 +200,9 @@ def real_wica(
     config = load_e2e_config(config_path).wica
     overrides = dict(agent_overrides or {})
     if overrides:
-        config = WicaConfig(agent=dataclasses.replace(config.agent, **overrides))
+        config = WicaConfig(
+            agent=dataclasses.replace(agent_config_of(config), **overrides)
+        )
     try:
         skip_if_rate_limited(config_path)
         wica = Wica.init(config, **kwargs)
@@ -235,3 +237,17 @@ def greeting_probe() -> Scenario:
 def identity_serialize(value: Any, previous: Any) -> Content:
     """The one-line serializer every e2e Input uses: the value, as text."""
     return [TextPart(str(value))]
+
+
+def agent_of(wica: Wica) -> Agent:
+    """The Agent of a `Wica` built with one: narrowed, since a `Wica` may have none
+    (specs/wica.md, "A `Wica` without an Agent")."""
+    assert wica.agent is not None, "this Wica was built without an Agent"
+    return wica.agent
+
+
+def agent_config_of(config: WicaConfig) -> AgentConfig:
+    """The `agent` block of a config that has one: narrowed, since the block is optional
+    (specs/config.md, "A config without an `agent` block")."""
+    assert config.agent is not None, "this config has no agent block"
+    return config.agent

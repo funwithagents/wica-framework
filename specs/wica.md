@@ -21,13 +21,13 @@ This is the "wrap all the APIs in WICA so it is the only interface" item — the
 
 ### What `Wica` owns and exposes
 
-A `Wica` instance owns exactly one `World` and one `Agent`, constructed together and wired to each other. Its surface:
+A `Wica` instance owns exactly one `World` and, unless its config has no `agent` block, one `Agent`, constructed together and wired to each other (see "A `Wica` without an Agent" for the other case). Its surface:
 
 | Member | Kind | Role |
 |---|---|---|
 | `Wica.init(config, *, coalesce_window=…, loop=…)` | classmethod | Build a `World` + `Agent` from a `WicaConfig`, wire them, return the `Wica`. The one construction path. It takes **no application content**: the persona and the output Command are set afterwards through the setters below, so the objects it references can themselves be built against the `Wica` (see "Output wiring is delegated"). |
 | `wica.world` | attribute (`World`) | The owned World — the home for **all** World-schema work (`register`/`update`/`get`/listeners). Not duplicated onto `Wica`. |
-| `wica.agent` | attribute (`Agent`) | The owned Agent. Directly reachable, but the common paths (command registration, lifecycle, instrumentation) are surfaced on `Wica` so a consumer rarely needs it. |
+| `wica.agent` | attribute (`Agent \| None`) | The owned Agent; `None` for a `Wica` without one. Directly reachable, but the common paths (command registration, lifecycle, instrumentation) are surfaced on `Wica` so a consumer rarely needs it. |
 | `wica.start()` / `wica.stop()` | methods | The restartable shared lifecycle — start or pause the World and Agent together (see "Lifecycle"). |
 | `wica.is_running` | attribute (`bool`) | Read-only flag; `True` between a successful `start()` and `stop()` (mirrors `world.is_running` — see [world.md](world.md), "Lifecycle"). |
 | `wica.close()` | method | Permanently stop the instance and close its owned event loop. Idempotent; a closed instance cannot be restarted. |
@@ -56,7 +56,7 @@ The **asymmetry is deliberate**: command registration and output wiring are mirr
 
 1. Creates the single asyncio event **loop** the whole system runs on (or adopts one passed in — see "The event loop, restartable `start()`/`stop()`, and terminal `close()`").
 2. Builds a fresh `World(loop)` (no global — see [world.md](world.md)).
-3. Builds the `Agent` from `config.agent`, injecting the same `loop` and the owned World: `Agent(config.agent, world=self.world, loop=self._loop, coalesce_window=…)`. It then **surfaces the Events** rather than adapting hooks (below): `self.on_world_trigger = self.world.on_trigger`, `self.on_agent_trigger = self.agent.on_trigger`, `self.on_agent_prompt = self.agent.on_prompt`, `self.on_agent_command = self.agent.on_command`, `self.on_agent_private_text = self.agent.on_private_text`, `self.on_agent_reaction_ended = self.agent.on_reaction_ended`, `self.on_agent_trigger_dropped = self.agent.on_trigger_dropped`, `self.on_agent_command_ended = self.agent.on_command_ended`.
+3. Unless `config.agent` is `None` (see "A `Wica` without an Agent"), builds the `Agent` from `config.agent`, injecting the same `loop` and the owned World: `Agent(config.agent, world=self.world, loop=self._loop, coalesce_window=…)`. It then **surfaces the Events** rather than adapting hooks (below): `self.on_world_trigger = self.world.on_trigger`, `self.on_agent_trigger = self.agent.on_trigger`, `self.on_agent_prompt = self.agent.on_prompt`, `self.on_agent_command = self.agent.on_command`, `self.on_agent_private_text = self.agent.on_private_text`, `self.on_agent_reaction_ended = self.agent.on_reaction_ended`, `self.on_agent_trigger_dropped = self.agent.on_trigger_dropped`, `self.on_agent_command_ended = self.agent.on_command_ended`.
 
 `init` **does not configure logging** — WICA is a library, so it only emits under the `wica.*` loggers and leaves handlers/levels to the embedding application (see [config.md](config.md), "Logging is not framework config").
 
@@ -135,6 +135,19 @@ The World and the Agent each own their instrumentation as `Event`s (see [world.m
 
 **No `Wica`-level adapters or guards.** Because each signal is already an `Event`, `Wica` holds a reference and nothing more — no `emit` shims, no payload adapters. Subscriber isolation is provided by `Event.emit` itself (catch-log-continue — see [events.md](events.md)), uniformly for every `Event` in the system, so neither `Wica` nor the Agent needs a guard of its own. The prompt Event carrying `list[BaseMessage]` (a LangChain type) lives naturally on the Agent, the framework's LangChain I/O boundary, and does not leak into the `Event` primitive, which stays a pure project-agnostic leaf.
 
+### A `Wica` without an Agent
+
+The `agent` block of the config is optional ([config.md](config.md), "A config without an `agent` block"). Without it, `Wica.init` builds **no Agent**: the `Wica` is the World, the loop and their lifecycle, and something else drives it — a reasoning engine of another kind, built by the application over `wica.world` on the same loop (a session held on a realtime speech server, for instance, where the model is not called from this process). `Wica` stays the single entry point and the owner of the World in both cases; what varies is what reacts to it.
+
+- **`wica.agent` is `None`.** No model is built, no provider package is imported and no key is resolved: `init` cannot raise `MissingSecretError`.
+- **The lifecycle covers the loop and the World alone.** `start()` starts the owned loop thread, then the World; `stop()` stops the World, then the thread; `close()`, `is_running`, the restart, the injected loop and the rejection of a shutdown from the loop thread are as specified above. Starting and stopping what drives the World is the application's: after `wica.start()`, before `wica.stop()`, so that it can still write to the World while it stops.
+- **The agent Events exist, and are the `Wica`'s own.** `on_agent_trigger`, `on_agent_prompt`, `on_agent_response_rejected`, `on_agent_command`, `on_agent_command_started`, `on_agent_private_text`, `on_agent_reaction_ended`, `on_agent_trigger_dropped` and `on_agent_command_ended` are fresh `Event`s of the same payload types, created by the `Wica` instead of surfaced from an Agent. **Whatever drives the World emits on them**, with the meaning the table of "`Event`s are surfaced, not adapted" gives each, so what subscribes to a `Wica` (a panel, a latency collector, a tester's timeline) reads either kind of `Wica` the same way. The payloads are the public records ([instrumentation.md](instrumentation.md): `TriggerTrace`, `ReactionTrace`, `CommandTrace`; `CommandIssued`), built by the emitter. An Event nobody emits on stays silent: a driver emits those that mean something for it. `on_world_trigger` is the World's, unchanged.
+- **The Agent's setup methods raise.** `register_command`, `unregister_command`, `set_persona_prompt`, `add_prompt_section`, `update_prompt_section`, `remove_prompt_section`, `add_response_guard`, `remove_response_guard` and `set_output_command` raise `RuntimeError("this Wica has no Agent: …")`, the message naming the method. They are not turned into no-ops: a Command registered nowhere would be a silent loss. The application registers them on what it built instead.
+- **The read-only mirrors are empty.** `persona_prompt` is `""`; `prompt_sections` and `response_guards` are empty mappings. Reading is harmless and lets a consumer that only displays them work unchanged.
+- **Nothing is reserved in the World.** The `agent:command:<call_id>` entries and `cancel_command` are the Agent's ([commands.md](commands.md)); without one, the World holds only what the application registers. A driver that shows its Commands' executions the same way registers such entries itself.
+
+What `Wica` does **not** do here: it does not take the other engine as an argument, does not start or stop it, and does not forward the setup methods to it. That is a possible later step (open question 6); this section only makes the `Wica` usable without its own Agent.
+
 ### Reset is recreation, not restart
 
 There is **no `wica.reset()` and no `reset_world()`**. Restarting preserves state; "reset everything" is expressed by closing the `Wica` and building a new one:
@@ -155,3 +168,4 @@ These are deferrals, not blockers to what's specified above.
 3. **Context-manager sugar.** `Wica` could implement `__enter__`/`__exit__` (calling `start()`/`close()`) so `with Wica.init(config) as wica:` reads naturally. Deferred as pure ergonomics on top of the explicit lifecycle methods.
 4. **Config-driven World/Command wiring.** World-entry schema and Command registration remain **code**, run against `wica.world`/`wica.register_command` after `init` — a JSON file can't express the callables involved (see [config.md](config.md), open question #3). If a future config ever seeds part of the World, `Wica.init` is where that would be applied.
 5. **Async shutdown.** `astop()`/`aclose()` coroutines that a Command or subscriber could `await` to stop the system from the loop thread are a possible addition; deferred until a consumer needs it — today the rule is "reject on the owned loop thread" (see "Shutdown from the loop thread").
+6. **A `Wica` that builds another kind of agent.** Today a `Wica` either builds the framework's `Agent` or none, and an application that drives the World with another engine builds it beside the `Wica` and calls it directly for what the setup methods do ("A `Wica` without an Agent"). Whether `Wica` should take such an engine behind one interface — the setup methods forwarded to it, its lifecycle driven with the World's, the Events surfaced from it as the Agent's are — is deferred until one has been built and used this way: the interface is then read off two real implementations.

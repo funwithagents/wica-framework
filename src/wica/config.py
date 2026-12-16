@@ -156,7 +156,9 @@ class AgentConfig:
 
 @dataclass(frozen=True)
 class WicaConfig:
-    agent: AgentConfig
+    # None: a Wica that builds no Agent, something else driving its World (specs/config.md, "A
+    # config without an `agent` block").
+    agent: AgentConfig | None = None
 
     @classmethod
     def from_dict(
@@ -610,8 +612,8 @@ def _parse_agent_block(
 
 
 def wica_problems(data: Any) -> list[tuple[str, str]]:
-    """Every problem of a WICA block (`{"agent": {...}}`), as `(JSON Pointer, message)`: its own
-    shape, then the `agent` block's problems under `/agent`. The loaders raise the first;
+    """Every problem of a WICA block (`{"agent": {...}}`, the block optional), as `(JSON Pointer,
+    message)`: its own shape, then the `agent` block's problems under `/agent`. The loaders raise the first;
     `wica.setup.check_config` reports them all. See specs/setup.md."""
     if not isinstance(data, dict):
         return [("", "config: must be a JSON object")]
@@ -620,7 +622,8 @@ def wica_problems(data: Any) -> list[tuple[str, str]]:
         for key in sorted(set(data) - {"agent"}, key=str)
     ]
     if "agent" not in data:
-        return [*problems, ("/agent", "config: missing required key 'agent'")]
+        # No Agent: a Wica of the World and its loop alone (specs/config.md).
+        return problems
     if not isinstance(data["agent"], dict):
         return [*problems, ("/agent", "config: 'agent' must be an object")]
     return problems + [
@@ -633,6 +636,8 @@ def _parse_wica_block(data: dict[str, Any], *, base_dir: Path | None) -> dict[st
     problems = wica_problems(data)
     if problems:
         raise ConfigError(problems[0][1])
+    if "agent" not in data:
+        return {"agent": None}
     return {
         "agent": AgentConfig(**_parse_agent_block(data["agent"], base_dir=base_dir))
     }

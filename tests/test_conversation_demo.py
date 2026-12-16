@@ -25,6 +25,7 @@ from tests.support import command_entry, make_entry
 from wica import OutputStream
 from wica.contrib.gradio import EntryDisplay
 from wica.text_output import output_signature
+from tests.support import agent_config_of
 
 # --- the demo's display_entry hook ------------------------------------------------------
 
@@ -232,7 +233,11 @@ from examples.conversation_demo.app_ui import (  # noqa: E402
     follow_blockers,
     status_text,
 )
-from examples.conversation_demo.session import Conversation, Running  # noqa: E402
+from examples.conversation_demo.session import (  # noqa: E402
+    NEEDS_AGENT,
+    Conversation,
+    Running,
+)
 from wica import setup as wica_setup  # noqa: E402
 from wica.config import WicaConfig  # noqa: E402
 
@@ -282,9 +287,9 @@ def test_a_save_writes_the_wica_document_alone_to_the_folder(tmp_path: Path):
 
     written = json.loads((tmp_path / "demo" / "config.json").read_text())
     assert written["agent"]["provider"] == "fake" and "wica" not in written
-    assert WicaConfig.from_json_file(tmp_path / "demo" / "config.json").agent.model == (
-        "scripted"
-    )
+    assert agent_config_of(
+        WicaConfig.from_json_file(tmp_path / "demo" / "config.json")
+    ).model == ("scripted")
 
 
 def test_the_persona_is_copied_into_the_folder_once_and_never_overwritten(
@@ -328,7 +333,7 @@ def test_start_runs_the_saved_config_and_locks_it_until_stopped(tmp_path: Path):
     assert conversation.start(model) == []
     running = conversation.current
     assert running is not None and running.wica.is_running
-    assert running.config.agent.provider == "fake"
+    assert agent_config_of(running.config).provider == "fake"
     assert conversation.status == "running"
     assert conversation.locked() and model.locked()
     assert button_states(conversation) == (False, True)
@@ -494,7 +499,7 @@ def test_the_session_reads_the_persona_in_the_app_s_folder(
     assert running is not None
     assert running.wica.persona_prompt == "You are a grumpy robot."
     conversation.stop()
-    assert seen[0].agent.provider == "fake"
+    assert agent_config_of(seen[0]).provider == "fake"
     # With no `wica.md` next to the config, the bundled persona.
     assert app.read_persona(tmp_path / "empty") == app.PERSONA_FILE.read_text(
         encoding="utf-8"
@@ -630,7 +635,7 @@ def test_the_demo_runs_a_config_file_as_it_is_and_starts_at_launch(
     assert (call["status"], call["open_on"]) == ("running", "conversation")
     config = call["config"]
     assert isinstance(config, WicaConfig)
-    assert config.agent.provider == "fake"
+    assert agent_config_of(config).provider == "fake"
     assert call["persona"] == "You are a test robot."
     # Read-only: never written, nothing copied next to it, no folder made.
     assert not model.editable
@@ -735,7 +740,7 @@ def test_the_config_app_saves_a_wica_document_to_its_file(
             "model": "another",
         }
     }
-    assert WicaConfig.from_json_file(path).agent.model == "another"
+    assert agent_config_of(WicaConfig.from_json_file(path)).model == "another"
     assert model.source.env_path == tmp_path / ".env"
 
 
@@ -759,3 +764,20 @@ def test_the_config_app_refuses_a_missing_file(
     assert exited.value.code == 2
     assert str(missing) in capsys.readouterr().err
     assert not missing.exists()
+
+
+def test_a_saved_config_without_an_agent_block_is_a_blocker_of_the_demo(tmp_path: Path):
+    # The framework accepts it (a Wica without an Agent); the demo talks through one, so it
+    # says so and builds nothing (specs/conversation-demo.md, "A session with a lock").
+    built: list[WicaConfig] = []
+    conversation = Conversation(lambda config: (built.append(config), _never())[1])
+    model = _model(tmp_path, conversation)
+    app.ensure_persona(model.path)
+    model.save({"wica": {}})
+
+    blockers, _ = follow_blockers(model, conversation, [], None, force=True)
+
+    assert blockers == [NEEDS_AGENT]
+    assert NEEDS_AGENT in status_text(conversation, blockers)
+    assert conversation.start(model) == [NEEDS_AGENT]
+    assert built == [] and conversation.status == "stopped"

@@ -51,9 +51,11 @@ from wica import CommandExecution, CommandIssued, ReactionTrace, Wica, World, Wo
 from wica.agent import _COMMAND_KEY_PREFIX
 from wica.contrib.gradio.display import (
     DisplayEntry,
+    OutputCommandName,
     EntryDisplay,
     display_entry_or_default,
     format_args,
+    resolve_output_command_name,
 )
 
 _STATE_SUFFIX = {"complete": "✅", "failed": "❌ failed", "cancelled": "⏹ cancelled"}
@@ -86,16 +88,25 @@ class TranscriptLog:
     metadata carries the structure: `title` names the item; `id`/`parent_id` nest every item of one
     reasoning step under a single "reaction" group header (opened in on_prompt); `status`
     ("pending" while it runs — a spinner; removed once it ends, so the item stays open) and
-    `duration` show a Command item's execution state."""
+    `duration` show a Command item's execution state.
+
+    `output_command_name` names the output Command when the `Wica` has no Agent to read it from
+    (specs/gradio-contrib.md, "Public-API dependencies on core"): a name, or a callable read at
+    each render."""
 
     def __init__(
-        self, wica: Wica | None, display_entry: DisplayEntry | None = None
+        self,
+        wica: Wica | None,
+        display_entry: DisplayEntry | None = None,
+        *,
+        output_command_name: OutputCommandName = None,
     ) -> None:
         """Build the log over a `Wica`: subscribe its instrumentation Events and keep the World
         the per-Command listeners are added on. With `wica=None` (explore-only mode, no Agent) nothing
         subscribes; `on_command` still creates items but nothing follows their state."""
         self._wica = wica
         self._display_entry = display_entry
+        self._output_command_name = output_command_name
         self._world: World | None = None if wica is None else wica.world
         # A single ordered queue keeps triggers, Command items and private text interleaved in the
         # exact order they happened; the UI's snapshot drains it into _conversation.
@@ -137,8 +148,9 @@ class TranscriptLog:
     @property
     def output_command_name(self) -> str | None:
         """Which Command is the voice (labelled 🗣️ by default) — read live from the Agent, so it
-        is right whether the log or `set_output_command` came first."""
-        return None if self._wica is None else self._wica.agent.output_command_name
+        is right whether the log or `set_output_command` came first. The one given at
+        construction comes first: a `Wica` without an Agent has none to read."""
+        return resolve_output_command_name(self._wica, self._output_command_name)
 
     # --- rendering -----------------------------------------------------------------------
 

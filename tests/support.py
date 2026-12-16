@@ -5,7 +5,16 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from wica import CommandExecution, ReactionTrace, WorldEntry, WorldEntryVersion
+from wica import (
+    Agent,
+    AgentConfig,
+    CommandExecution,
+    ReactionTrace,
+    Wica,
+    WicaConfig,
+    WorldEntry,
+    WorldEntryVersion,
+)
 
 
 def make_entry(key: str, value: Any) -> WorldEntry:
@@ -66,3 +75,17 @@ def make_reaction_trace(**overrides: Any) -> ReactionTrace:
         "span_id": None,
     }
     return ReactionTrace(**{**defaults, **overrides})
+
+
+def agent_of(wica: Wica) -> Agent:
+    """The Agent of a `Wica` built with one: narrowed, since a `Wica` may have none
+    (specs/wica.md, "A `Wica` without an Agent")."""
+    assert wica.agent is not None, "this Wica was built without an Agent"
+    return wica.agent
+
+
+def agent_config_of(config: WicaConfig) -> AgentConfig:
+    """The `agent` block of a config that has one: narrowed, since the block is optional
+    (specs/config.md, "A config without an `agent` block")."""
+    assert config.agent is not None, "this config has no agent block"
+    return config.agent

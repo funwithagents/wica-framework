@@ -17,6 +17,7 @@ from sut_support import (
 from wica import ReactionTrace, Wica
 from wica.fake_model import FakeChatModel
 from wica.testing import TESTER_COMMANDS, TestRun, build_tester, run_script
+from tests.support import agent_of
 
 
 def _calls(command: str, /, **args: Any) -> dict[str, Any]:
@@ -40,7 +41,7 @@ def test_script_drives_the_sut_and_yields_a_passing_report(
     try:
         tester.world.update("scenario", run.scenario)
         assert run.finished.wait(10)
-        model = tester.agent.model
+        model = agent_of(tester).model
         assert isinstance(model, FakeChatModel)
         wait_until(lambda: len(model.calls) == 4)
     finally:
@@ -61,11 +62,11 @@ def test_only_settable_types_get_set_commands(sut_factory: Callable[..., Wica]):
     tester = build_tester(run, [])
     tester.start()
     try:
-        names = set(tester.agent.commands)
+        names = set(agent_of(tester).commands)
         assert {"set_prompt", "set_speech_input", "set_count"} <= names
         assert "set_blob" not in names
         assert {"wait", "expect_action", "expect_output", "finish"} <= names
-        count = tester.agent.commands["set_count"].tool
+        count = agent_of(tester).commands["set_count"].tool
         assert count.args_schema is not None
         assert count.args["value"]["type"] == "integer"
     finally:
@@ -129,15 +130,15 @@ def test_tester_commands_match_what_the_scripted_tester_registers(
     try:
         registered = {
             name
-            for name in tester.agent.commands
+            for name in agent_of(tester).commands
             if name != "cancel_command" and not name.startswith("set_")
         }
         assert registered == TESTER_COMMANDS
         assert "expect_private_text" in registered and "expect_text" not in registered
         assert (
-            tester.agent.output_command_name is None
+            agent_of(tester).output_command_name is None
         )  # all the tester's text is private
-        assert "set_prompt" in tester.agent.commands  # the one open-ended family
+        assert "set_prompt" in agent_of(tester).commands  # the one open-ended family
     finally:
         tester.close()
         run.close()
@@ -183,7 +184,7 @@ def test_a_spent_script_ends_on_noop_and_wakes_nothing(
         assert reactions[1].outcome == "ok" and reactions[1].command_call_ids == ()
         assert issued == ["set_prompt"]  # no `noop` Command exists to issue
         assert not run.finished.is_set()
-        model = tester.agent.model
+        model = agent_of(tester).model
         assert isinstance(model, FakeChatModel) and len(model.calls) == 2
     finally:
         tester.close()
