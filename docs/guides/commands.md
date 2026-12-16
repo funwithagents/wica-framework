@@ -51,7 +51,7 @@ wica.unregister_command("start_round")
 wica.remove_prompt_section("game")
 ```
 
-[../reference/api.md](../reference/api.md#the-wica-surface) has the rules.
+[../reference/api.md](../reference/api.md#the-wica-surface) has the rules; [changing-abilities.md](changing-abilities.md) shows a whole ability, entries included, added and removed together.
 
 ## Make your agent speak
 
