@@ -56,7 +56,7 @@ Updated: 2026-11-09T14:32:10Z
 - **`triggers_llm_call=True`** is what makes an entry an Input: every update that commits wakes the Agent, which observes the whole World (not just the entry that fired) and reasons. Entries left at the default never wake it and are context only.
 - **`trigger_condition_fn(old, new) -> bool`** gates which updates trigger: `lambda old, new: new is not None` wakes the Agent when someone appears, not when they leave; `lambda old, new: old != new` ignores repeats. It is evaluated before the update commits; if it raises, nothing changes.
 - **A Command's completion also wakes the Agent** (by default), so the model sees the outcome of what it did ([commands.md](commands.md)).
-- **A trigger that arrives while a step is in flight is dropped**, not queued: v1 runs one reasoning step at a time. Its value is in the World for the next step to see, but nothing wakes the Agent for it. `wica.on_agent_trigger_dropped` tells you when it happens ([limits.md](limits.md)).
+- **A trigger that arrives while a step is in flight waits for it**: v1 runs one reasoning step at a time. When the step ends, the triggers that arrived meanwhile run one more step together, except those whose value is gone by then: reset by its `ttl`, or written again (the newer write counts instead). `wica.on_agent_trigger_dropped` tells you when one lapses ([limits.md](limits.md)). So give an entry a `ttl` as long as its value is worth reacting to.
 
 ## Bursts are coalesced
 

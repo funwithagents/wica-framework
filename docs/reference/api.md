@@ -200,7 +200,7 @@ Five guards are on by default; `output_command_required` acts only when the outp
 
 **With the tag, garbled text is also caught while an output streams.** A model sometimes degenerates mid-answer. While `garbled_text` is on, an output is held back until its first 80 characters are written and checked, then checked again as the rest arrives, and once more when the response ends. Garbled before delivery: nothing was said, the response is retried. Garbled after: the model is stopped, the output cancelled, the response kept out of the history and the output's entry marked `failed` without its text, then the response is retried; what was already said cannot be taken back. Clean outputs with garbled private text: the history keeps the response without the private text. Removing the guard turns all of this off, and outputs are delivered from their first words again. `wica.guards.find_garbled(text)` is the check itself. With the [tool call](#the-output-command-as-a-tool-call) the output waits for the whole response, so the guard alone catches it, on the call's `text`, before anything is said. [specs/agent.md](../../specs/agent.md), "Garbled text".
 
-Each retry is a full model call the person waits for, and the Agent drops new inputs meanwhile, like during any step. To turn a guard off:
+Each retry is a full model call the person waits for, and new inputs wait for it, like during any step. To turn a guard off:
 
 ```python
 wica.remove_response_guard("invalid_args")
@@ -216,9 +216,9 @@ Each is an `Event[T]` you `.subscribe(handler)` on, multi-consumer, emitted on t
 
 | Event | Payload | Fires |
 |---|---|---|
-| `wica.on_world_trigger` | `WorldEntry` | Raw: every qualifying World update, before coalescing, including the triggers a busy Agent later drops |
+| `wica.on_world_trigger` | `WorldEntry` | Raw: every qualifying World update, before coalescing, including the triggers that later lapse while a step is in flight |
 | `wica.on_agent_trigger` | `WorldEntry` | Filtered: once per trigger a reasoning step observed (several per step when a burst was coalesced) |
-| `wica.on_agent_trigger_dropped` | `WorldEntry` | A trigger that arrived while a step was in flight and was dropped |
+| `wica.on_agent_trigger_dropped` | `WorldEntry` | A trigger that arrived while a step was in flight and lapsed before the next step (its value reset by its `ttl`, or written again) |
 | `wica.on_agent_prompt` | `list[BaseMessage]` | The exact rendered messages, before each reaction's first model call |
 | `wica.on_agent_response_rejected` | `ResponseRejection` | A response the [response guards](#response-guards) rejected: `attempt`, `response`, `feedback`, `show_response`, `will_retry`, and `output_started` (a garbled response whose output had started, cancelled and kept out of the history) |
 | `wica.on_agent_command_started` | `CommandIssued` | Each Command when its execution starts: the `agent:command:<call_id>` entry exists and its `running` value is not yet written, so a listener added then follows the whole run. A tool call starts at dispatch, just before `on_agent_command`, with the same arguments. An output starts at its first words, with `is_output=True`, its attributes and an empty `text`. For every `call_id`: started, then `on_agent_command`, then `on_agent_command_ended` |
@@ -247,7 +247,7 @@ A Command that raises does not fail the step: its entry turns `failed` with the 
 - **One loop, many threads.** Everything WICA runs (the Agent's steps, the Commands, the output Command, the listeners, the Event handlers) runs on the one event loop `Wica` owns or adopted. `update()` may be called from any thread and hops to it. Never call `stop()`/`close()` from code running on that loop.
 - **Setup before start.** `register`, `register_command`, `set_output_command` and the subscriptions need no running system; `update()` does. The order among the wiring calls does not matter.
 - **Restart keeps, close releases.** `stop()`/`start()` preserves registrations, values, subscriptions, Commands and history. `close()` is terminal; a reset is a new `Wica.init`.
-- **One reasoning step at a time.** A trigger arriving while a step is in flight is dropped, not queued (`on_agent_trigger_dropped`). Commands are not so limited: all the calls of one response dispatch at once and run concurrently, and a later step can observe and cancel one still running. [../guides/limits.md](../guides/limits.md).
+- **One reasoning step at a time.** A trigger arriving while a step is in flight waits for it, and the triggers that arrived meanwhile run one more step together; one whose value lapsed by then is reported on `on_agent_trigger_dropped`. Commands are not so limited: all the calls of one response dispatch at once and run concurrently, and a later step can observe and cancel one still running. [../guides/limits.md](../guides/limits.md).
 - **Cancellation reaches the task.** `cancel_command`, `stop()` and `close()` cancel the asyncio task running a Command: an `async` Command unwinds at its next `await`; a sync one is offloaded to a thread, whose work cannot be interrupted, so its entry reads `cancelled` while the function runs to completion in the background.
 
 ## Migrating from the output sink

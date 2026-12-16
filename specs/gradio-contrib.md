@@ -253,8 +253,9 @@ What it renders, from the framework's uniform signals only:
 
 - **Input side (right):** the World entry each step observed (`on_agent_trigger`), rendered by
   the hook. A Command-completion re-trigger is not shown (the Command item already carries its
-  outcome) but still labels the step. A trigger dropped by the busy single-in-flight loop never
-  fires the Event, so it never appears and no reply follows — faithful to what happened.
+  outcome) but still labels the step. A trigger kept during a step appears with the follow-up
+  step that observes it; one that lapsed meanwhile never fires the Event, so it never appears and
+  no reply follows — faithful to what happened.
 - **Assistant side (left):** each reasoning step is one **collapsible reaction group**
   (`💬 reaction N · <trigger>`, opened *pending* — a spinner — on `on_agent_prompt` and, on
   `on_agent_reaction_ended`, losing the spinner and gaining a `duration` — the reaction's

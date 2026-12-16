@@ -16,7 +16,7 @@ tests:
 
 # Instrumentation
 
-**Status:** Implemented
+**Status:** Updated
 
 ## Purpose
 
@@ -143,7 +143,7 @@ The Agent gains these `Event`s, surfaced on the facade like the existing ones ([
 |---|---|---|
 | `on_reaction_ended` / `wica.on_agent_reaction_ended` | `Event[ReactionTrace]` | **once at the end of every reaction that started**, whatever its outcome — a normal one, an empty response, a model error, a model call past its deadline (`model_timeout`, see [agent.md](agent.md), "Model-call deadline"), a response the guards still rejected after the last retry (`rejected`, see [agent.md](agent.md), "Response guards"), a cancellation by `stop()`. Emitted from `_run_batch`'s `finally`, after `_busy` is cleared, so a subscriber sees "the Agent is free again" and the record at the same moment |
 | `on_response_rejected` / `wica.on_agent_response_rejected` | `Event[ResponseRejection]` | once per response attempt the response guards reject, with the attempt number, the response, the combined feedback and whether a retry follows — see [agent.md](agent.md), "Response guards". Each reaction's prompt still arrives once, on `on_prompt` |
-| `on_trigger_dropped` / `wica.on_agent_trigger_dropped` | `Event[WorldEntry]` | once per trigger dropped because a reaction was in flight — the counterpart of `on_trigger`, which only fires for triggers a reaction observed. Replaces inference (pairing raw against observed triggers with a timeout) with a signal |
+| `on_trigger_dropped` / `wica.on_agent_trigger_dropped` | `Event[WorldEntry]` | once per trigger that arrived while a reaction was in flight and lapsed before the follow-up step could observe it ([agent.md](agent.md), "Triggers that arrive during a step") — the counterpart of `on_trigger`, which only fires for triggers a reaction observed |
 | `on_command_ended` / `wica.on_agent_command_ended` | `Event[CommandTrace]` | once per dispatched Command — an output included — when its terminal state is written, with the reaction that issued it, whether it is an output, and whether its end triggers a step. This is the generic "any Command finished" signal that [agent.md](agent.md) open question #5 asks for, without a broadcast World entry: a consumer no longer needs a per-`call_id` listener just to learn when and how a Command ended |
 
 All of them follow the existing instrumentation rules: observation only, defensive payloads (the dataclasses are frozen), `Event.emit`'s per-subscriber isolation, emitted on the loop thread.
@@ -184,7 +184,7 @@ There is no enable/disable API. The cost per reaction is a handful of `datetime.
 | Measure | From |
 |---|---|
 | `reaction_latency` | earliest external `TriggerTrace.written_at` → `ReactionTrace.first_output_at`, or → `ended_at` for a reaction that opened no output; for reactions with `command_call_ids` |
-| `coalescing_wait` | `window_opened_at` → `window_closed_at` |
+| `coalescing_wait` | `window_opened_at` → `window_closed_at`; for a follow-up step, the time its triggers waited for the step in flight ([agent.md](agent.md), "Triggers that arrive during a step") |
 | `hop` | per trigger, `written_at` → `arrived_at` (the cross-thread hop; a sanity number) |
 | `render_time` | `window_closed_at` → `prompt_ready_at` |
 | `model_latency` | `model_started_at` → `model_ended_at` (every attempt and the guards between them) |
@@ -192,10 +192,10 @@ There is no enable/disable API. The cost per reaction is a handful of `datetime.
 | `time_to_first_output` | `model_started_at` → `first_output_at`: how long the model call took to give the output Command its first words |
 | `generation_time` | `first_content_at` → `model_ended_at`: how long the used response took to arrive once it had begun |
 | `guard_time` | `guard_duration` |
-| `busy_time` | `window_closed_at` → `ended_at` — the interval during which a new input is dropped |
+| `busy_time` | `window_closed_at` → `ended_at` — the interval during which a new input waits for the follow-up step |
 | `command_duration` | `CommandTrace.started_at` → `ended_at` |
 | `reactions_per_input` | reactions between two reactions whose parent trigger is external (the re-trigger chain's cost) |
-| `dropped` | count of `on_trigger_dropped` |
+| `dropped` | count of `on_trigger_dropped`: inputs that lapsed while waiting |
 
 Distributions (min, median, p95) and thresholds are the Harness's ([wica-tester.md](wica-tester.md)); core gives per-reaction samples only.
 
