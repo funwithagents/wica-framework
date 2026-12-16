@@ -72,3 +72,9 @@ Perceptions arrive in bursts: a speech event and a proximity change within a few
 ## Listening to changes
 
 Your own code can watch an entry too: `world.add_listener(key, callback)` calls `callback(entry)` on every update, with a `WorldEntry` snapshot (`entry.current.value`, `entry.previous`), on the shared loop; sync callbacks run on its thread pool, async ones as tasks, and an exception in one is logged, never raised to `update()`'s caller. This is how a UI mirrors the World, and how the transcript panel follows a Command's state.
+
+## Removing an entry
+
+`wica.world.unregister(key)` removes an entry entirely: its registration, its value and the listeners on it. It never triggers the Agent, even for an Input. From the next step the model no longer reads the entry as current; what earlier steps observed of it stays in the history, rendered as it was. The key can be registered again.
+
+It is one of the calls that change what the agent can do while it runs ([changing-abilities.md](changing-abilities.md)).
