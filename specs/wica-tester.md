@@ -93,7 +93,7 @@ The three are separable and stay separate: the Probe is policy-free wiring, the 
 
 ### Probe — the connection
 
-`Probe(sut: Wica)` inspects the SUT once. The SUT must have an Agent: the Probe reads its Commands from it, so a `Wica` without one ([wica.md](wica.md), "A `Wica` without an Agent") is refused with `ValueError("the tester needs a SUT with an Agent")`; testing what drives such a `Wica` is not designed. It exposes:
+`Probe(sut: Wica, *, commands=None, output_command_name=None)` inspects the SUT once. A SUT without an Agent of its own ([wica.md](wica.md), "A `Wica` without an Agent") is followed the same way, through the agent Events whatever drives its World emits; since no Agent holds them, its Commands and the name of its output Command (a name, or a callable read each time) are given here, and are empty and `None` when not. Given with an Agent, they replace what the Agent says. `TestRun` takes the same two and hands them to its Probe. It exposes:
 
 - `inputs`: the SUT entries the tester may write, each as `set(key, value)`; validation against the declared `type` is `sut.world.update`'s own.
 - `commands`: the SUT's registered Commands (name, description, args schema), minus the WICA-native `cancel_command`; and `output_command`, the name of the SUT's output Command (`None` when it has none), which is not one of them.

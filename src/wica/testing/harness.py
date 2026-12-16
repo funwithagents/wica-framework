@@ -18,9 +18,10 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
+from wica.command import Command
 from wica.instrumentation import now
 from wica.testing.probe import Probe
 from wica.testing.report import (
@@ -151,6 +152,8 @@ class TestRun:
         scenario: str = "",
         sut_label: str = "",
         record_prompt_text: bool = False,
+        commands: Mapping[str, Command] | None = None,
+        output_command_name: str | Callable[[], str | None] | None = None,
     ) -> None:
         self._sut = sut
         self.scenario = scenario
@@ -167,7 +170,13 @@ class TestRun:
         self._summary: str | None = None
         self._started_at = now()
         self.finished = threading.Event()
-        self.probe = Probe(sut, record_prompt_text=record_prompt_text)
+        # *commands* and *output_command_name*: for a SUT without an Agent of its own (see Probe).
+        self.probe = Probe(
+            sut,
+            record_prompt_text=record_prompt_text,
+            commands=commands,
+            output_command_name=output_command_name,
+        )
         self.probe.subscribe(self._record)
         self.probe.attach()
 

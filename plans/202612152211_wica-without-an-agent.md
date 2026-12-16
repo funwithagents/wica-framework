@@ -18,7 +18,7 @@ Builds [specs/wica.md](../specs/wica.md) "A `Wica` without an Agent", [specs/con
    - `persona_prompt` is `""`, `prompt_sections` and `response_guards` are empty mappings.
 3. **Setup contract** (`src/wica/setup.py`): the schema's root no longer requires `agent`; `check_setup` returns no item for a config without the block; `probe` answers at once, `ok` true, "No agent is configured: there is no model to reach."
 4. **Gradio contrib** (`src/wica/contrib/gradio/reactions.py`, `transcript.py`): `ReactionLog` and `TranscriptLog` take `output_command_name: str | Callable[[], str | None] | None = None`, used in place of the Agent's; with neither an Agent nor one given, `None`. The panel builders take the log, so they need no change.
-5. **Tester** (`src/wica/testing/probe.py`): `Probe` raises `ValueError("the tester needs a SUT with an Agent")` for a SUT without one.
+5. **Tester** (`src/wica/testing/probe.py`, `harness.py`): `Probe` and `TestRun` take `commands` and `output_command_name` for a SUT without an Agent, and follow it through the agent Events. (First built as a refusal; changed on 16 December, once the first such SUT needed testing.)
 6. **Demo** (`examples/conversation_demo/`): a saved config without an `agent` block is a blocker of the demo's own, "this demo needs an `agent` block: choose a provider in Setup"; `status_text` and the session never read `config.agent` of such a config.
 7. **Every other reader of `wica.agent` and `config.agent`** in `src/`, `examples/`, `tests/` and `tests-e2e/` checked under pyright now that both are optional: narrowed where an Agent is known to be there, never silenced. In the tests, through two helpers in each `support` module, `agent_of(wica)` and `agent_config_of(config)`.
 8. **Docs**: `docs/reference/configuration.md` (the block is optional, what a config without it is), `docs/reference/api.md` (`wica.agent` may be `None`, the Events emitted by the application's own engine, the methods that raise), a new guide, `docs/guides/driving-the-world-yourself.md`, showing a World driven without the framework's Agent and emitting on the Events, listed in `docs/index.md`.
@@ -41,7 +41,7 @@ Builds [specs/wica.md](../specs/wica.md) "A `Wica` without an Agent", [specs/con
 
 `tests/contrib/`: a `TranscriptLog` and a `ReactionLog` over a `Wica` without an Agent render what is emitted on its Events, label the output Command given by `output_command_name=` (a string and a callable), and render with none given.
 
-`tests/testing/`: `Probe` over a `Wica` without an Agent raises its `ValueError`.
+`tests/testing/`: a `TestRun` over a `Wica` without an Agent, given its Commands and its output name, follows an output from the Events emitted by hand; with nothing given, no Commands and no output name.
 
 `tests/test_conversation_demo.py`: a saved config without an `agent` block shows the demo's blocker and Start does not build a session.
 

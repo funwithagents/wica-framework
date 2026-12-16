@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from langchain_core.messages import BaseMessage
@@ -52,12 +52,21 @@ class Probe:
     """The mirror connection to *sut*. `attach()` subscribes to the SUT's Events; `subscribe()` adds
     a listener to the resulting `SutEvent` stream; `set()` writes an Input and records it."""
 
-    def __init__(self, sut: Wica, *, record_prompt_text: bool = False) -> None:
-        # The Probe reads the SUT's Commands from its Agent: a Wica without one is not a SUT it
-        # can test (specs/wica-tester.md, "Probe").
-        if sut.agent is None:
-            raise ValueError("the tester needs a SUT with an Agent")
+    def __init__(
+        self,
+        sut: Wica,
+        *,
+        record_prompt_text: bool = False,
+        commands: Mapping[str, Command] | None = None,
+        output_command_name: str | Callable[[], str | None] | None = None,
+    ) -> None:
+        # A SUT without an Agent of its own (specs/wica-tester.md, "Probe"): whatever drives its
+        # World emits the agent Events the stream is built from; its Commands and the name of its
+        # output Command are given here, since no Agent holds them. Given with an Agent, they
+        # replace what the Agent says.
         self._agent = sut.agent
+        self._commands = commands
+        self._output_command_name = output_command_name
         self._sut = sut
         self._record_prompt_text = record_prompt_text
         self._lock = threading.Lock()
@@ -84,17 +93,29 @@ class Probe:
     def commands(self) -> dict[str, Command]:
         """The SUT's registered Commands minus WICA's native `cancel_command`. The output Command
         is not one of them (it is not a tool): see `output_command`. Live."""
+        if self._commands is not None:
+            found: Mapping[str, Command] = self._commands
+        elif self._agent is not None:
+            found = self._agent.commands
+        else:
+            found = {}
         return {
             name: command
-            for name, command in self._agent.commands.items()
+            for name, command in found.items()
             if name not in _NATIVE_COMMANDS
         }
 
     @property
     def output_command(self) -> str | None:
         """The name of the SUT's output Command, None when it has none. An **output** is told
-        apart by the `is_output` field of its records, not by this name."""
-        return self._agent.output_command_name
+        apart by the `is_output` field of its records, not by this name. Given at construction (a
+        name, or a callable read each time), else the Agent's."""
+        given = self._output_command_name
+        if callable(given):
+            return given()
+        if given is not None:
+            return given
+        return self._agent.output_command_name if self._agent is not None else None
 
     @property
     def output_command_name(self) -> str | None:

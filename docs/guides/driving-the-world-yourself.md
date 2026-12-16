@@ -40,4 +40,4 @@ An Event nobody emits on stays silent. The panels cannot read the name of the ou
 
 ## What is not covered
 
-The scripted tester needs a `Wica` with an Agent: its `Probe` refuses one without. And `Wica` does not take your engine as an argument or start it for you; [specs/wica.md](../../specs/wica.md) keeps that as an open question.
+The tester works on such a `Wica` too: give `TestRun` your engine's Commands and the name of its output Command (`TestRun(wica, commands=…, output_command_name="say")`), and it follows your engine through the Events it emits. The scripted tester, which mirrors the Commands to call them, sees only those you give. And `Wica` does not take your engine as an argument or start it for you; [specs/wica.md](../../specs/wica.md) keeps that as an open question.

@@ -8,7 +8,6 @@ from collections.abc import Callable
 
 from sut_support import ADD_THEN_TEXT, Voice, wait_until
 
-import pytest
 from wica import Command, OutputStream, Wica, WicaConfig
 from wica.testing import Probe, SutEvent
 from tests.support import agent_of
@@ -270,11 +269,46 @@ def test_detach_stops_the_stream(sut_factory: Callable[..., Wica]):
     assert collector.kinds() == [*before, "input_written"]
 
 
-def test_a_sut_without_an_agent_is_refused():
-    # The Probe reads the SUT's Commands from its Agent (specs/wica-tester.md, "Probe").
+def test_a_sut_without_an_agent_is_followed_through_its_events():
+    """A Wica driven by something else (specs/wica-tester.md, "Probe"): its Commands and its output
+    Command's name are given, and its actions are followed from the agent Events it emits."""
+    from wica import CommandExecution, CommandIssued
+    from wica.testing import TestRun
+
+    sut = Wica.init(WicaConfig())
+
+    def wave() -> str:
+        """Wave."""
+        return "waved"
+
+    run = TestRun(
+        sut, commands={"wave": Command(wave)}, output_command_name=lambda: "say"
+    )
+    try:
+        sut.start()
+        assert set(run.probe.commands) == {"wave"}
+        assert run.probe.output_command == "say"
+        # What the driver does for a reply: its execution entry, then the Events, then its end.
+        key = "agent:command:c1"
+        sut.world.register(key, CommandExecution, serialize_fn=lambda v, p: [])
+        issued = CommandIssued(
+            name="say", args={"text": ""}, call_id="c1", is_output=True
+        )
+        sut.on_agent_command_started.emit(issued)
+        sut.world.update(key, CommandExecution(name="say", args={}, state="running"))
+        sut.on_agent_command.emit(issued)
+        sut.world.update(key, CommandExecution(name="say", args={}, state="complete"))
+        assert run.expect_action("say", within=2.0).ok
+        assert run.expect_action("say", state="complete", within=2.0).ok
+    finally:
+        run.close()
+        sut.close()
+
+
+def test_a_sut_without_an_agent_and_nothing_given_has_no_commands():
     sut = Wica.init(WicaConfig())
     try:
-        with pytest.raises(ValueError, match="the tester needs a SUT with an Agent"):
-            Probe(sut)
+        probe = Probe(sut)
+        assert probe.commands == {} and probe.output_command is None
     finally:
         sut.close()
