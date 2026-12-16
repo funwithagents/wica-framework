@@ -1,6 +1,6 @@
 # Keeping the triggers that arrive during a step
 
-**Status:** Todo
+**Status:** Done
 
 Builds [specs/agent.md](../specs/agent.md) "Triggers that arrive during a step" and its consequences in [specs/instrumentation.md](../specs/instrumentation.md) (`on_trigger_dropped`, `coalescing_wait`, `busy_time`), [specs/wica.md](../specs/wica.md) (the facade Events), [specs/wica-tester.md](../specs/wica-tester.md) ("dropped inputs", `"ready"`, open question 5), [specs/benchmark.md](../specs/benchmark.md), [specs/conversation-demo.md](../specs/conversation-demo.md), [specs/gradio-contrib.md](../specs/gradio-contrib.md) and [specs/fake-provider.md](../specs/fake-provider.md).
 

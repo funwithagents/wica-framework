@@ -177,21 +177,25 @@ def test_expect_no_action_and_expect_world(sut_factory: Callable[..., Wica]):
         run.close()
 
 
-def test_dropped_input_is_counted(sut_factory: Callable[..., Wica]):
-    sut = sut_factory([{"text": "slow"}, {"text": "slow"}], delay_s=0.3)
+def test_an_input_that_lapses_while_kept_is_dropped_and_a_kept_one_is_answered(
+    sut_factory: Callable[..., Wica],
+):
+    """Two writes land while the first reaction's model call is in flight: both are kept, the
+    older lapses (written again before the follow-up step), the newer is answered by it."""
+    sut = sut_factory([{"text": "slow"}, {"text": "late"}], delay_s=0.3)
     sut.start()
     run = TestRun(sut)
     try:
         run.set("prompt", "one")
-        run.set(
-            "prompt", "two"
-        )  # lands while the first reaction's model call is in flight
+        run.set("prompt", "two")
         run.set("prompt", "three")
         assert run.expect_private_text(contains="slow").ok
-        wait_until(lambda: run.metrics()[1] >= 1)
+        assert run.expect_private_text(contains="late").ok
         metrics, dropped = run.metrics()
-        assert dropped >= 1
+        assert dropped == 1
         assert metrics["model_latency"].min >= 0.3
+        # The follow-up reaction waited for the first: its coalescing wait shows it.
+        assert metrics["coalescing_wait"].max >= 0.2
     finally:
         run.close()
 
@@ -277,7 +281,7 @@ def test_wait_for_ready_returns_over_a_running_command_so_the_next_input_lands(
     sut_factory: Callable[..., Wica],
 ):
     """ "ready" waits for the reaction (a slow model here), not for the Command it started: an
-    input written then is reacted to, never dropped as busy."""
+    input written then is reacted to at once, not after a reaction in flight."""
 
     async def slow() -> str:
         """Take a while."""

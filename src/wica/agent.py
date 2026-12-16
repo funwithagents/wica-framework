@@ -1150,7 +1150,8 @@ class Agent:
         #  - on_private_text(text): the text the model wrote outside its output tags in a step.
         #  - on_reaction_ended(trace):  once at the end of every reaction that started, whatever
         #                           its outcome — see specs/instrumentation.md ("Layer 1").
-        #  - on_trigger_dropped(entry): once per trigger dropped because a reaction was in flight.
+        #  - on_trigger_dropped(entry): once per trigger kept while a reaction was in flight that
+        #                           lapsed before the follow-up step (its version gone).
         #  - on_command_ended(trace):   once per dispatched Command when its terminal state lands.
         self.on_trigger: Event[WorldEntry] = Event()
         self.on_prompt: Event[list[BaseMessage]] = Event()
@@ -1173,6 +1174,10 @@ class Agent:
         self._window_batch: list[_PendingTrigger] = []
         self._window_opened_at: datetime | None = None
         self._window_timer: asyncio.TimerHandle | None = None
+        # Triggers that arrived while a step was in flight, kept for the one follow-up step that
+        # step's end runs (loop thread only). See specs/agent.md ("Triggers that arrive during a
+        # step").
+        self._kept: list[_PendingTrigger] = []
         self._reaction_counter = 0
         # The reaction currently running _run_step, if any — read by _dispatch_command to stamp a
         # Command's reaction_id. None outside of _run_batch (loop thread only, so race-free).
@@ -1582,6 +1587,7 @@ class Agent:
             self._window_timer = None
         self._window_batch.clear()
         self._window_opened_at = None
+        self._kept.clear()
 
     def cancel_command(self, call_id: str) -> None:
         try:
@@ -1626,24 +1632,20 @@ class Agent:
         # all that's needed for propagation (see specs/instrumentation.md "Layer 2").
         arrived_at = now()
         _logger.debug("trigger received: %s", _describe_entry(entry))
+        pending = _PendingTrigger(entry, arrived_at, contextvars.copy_context())
         if self._busy:
-            _logger.info(
-                "dropping trigger (%s) — a call is already in flight",
+            # Kept for the one follow-up step this step's end runs, if its version still holds
+            # then (_run_kept). bypass_coalescing skips the window, not this wait. A kept *command
+            # completion* stays in the World, as any terminal entry does, so the follow-up step
+            # renders it into history (then retires it). See specs/agent.md ("Triggers that arrive
+            # during a step").
+            _logger.debug(
+                "keeping trigger (%s) for the step after the one in flight",
                 _describe_entry(entry),
             )
-            self.on_trigger_dropped.emit(entry)
-            # We don't run a step for a dropped trigger. A dropped *command completion* is left
-            # in place on purpose — NOT retired here — so the terminal entry stays part of
-            # current World state and gets rendered into history (then retired) by the next step
-            # that observes it (see _append_observation). This keeps the invariant that a
-            # completed Command is always in history or in current state, never silently lost.
-            #
-            # Coalescing only batches the arrival burst *before* a step starts; a trigger arriving
-            # while one is in flight is still dropped (bypass_coalescing skips the wait, not this
-            # drop). Collecting during-flight triggers is the deferred concurrency/queue question.
+            self._kept.append(pending)
             return
 
-        pending = _PendingTrigger(entry, arrived_at, contextvars.copy_context())
         self._window_batch.append(pending)
         if len(self._window_batch) == 1:
             self._window_opened_at = arrived_at
@@ -1706,8 +1708,8 @@ class Agent:
             window_closed_at=window_closed_at,
             span=span,
         )
-        # Set _busy before the step task runs so triggers arriving in the gap are dropped, not
-        # folded into a second concurrent step (single-in-flight).
+        # Set _busy before the step task runs so triggers arriving in the gap are kept for the
+        # follow-up step, not folded into a second concurrent step (single-in-flight).
         self._busy = True
         self._step_over.clear()
         self._track_task(self._run_batch([pending.entry for pending in batch], builder))
@@ -1765,6 +1767,42 @@ class Agent:
                     garbled_attempts=builder.garbled_attempts,
                 )
             )
+            if self._kept and self._started:
+                # Whatever this step's outcome: one follow-up step for the kept triggers that
+                # still hold, observing the World as it is now.
+                self._run_kept()
+
+    def _run_kept(self) -> None:
+        """Run the one follow-up step for the triggers kept while a step was in flight (loop
+        thread only). A kept trigger holds while its entry still has the version that triggered:
+        one its time-to-live reset, written again or unregistered has lapsed, is reported on
+        on_trigger_dropped and wakes nothing. See specs/agent.md ("Triggers that arrive during a
+        step")."""
+        kept, self._kept = self._kept, []
+        holding: list[_PendingTrigger] = []
+        for pending in kept:
+            if self._still_holds(pending.entry):
+                holding.append(pending)
+                continue
+            _logger.info(
+                "trigger (%s) lapsed while a step was in flight",
+                _describe_entry(pending.entry),
+            )
+            self.on_trigger_dropped.emit(pending.entry)
+        if not holding:
+            return
+        self._window_batch.extend(holding)
+        # The follow-up step's window opens with its earliest trigger: its coalescing_wait is the
+        # wait for the step in flight.
+        self._window_opened_at = min(pending.arrived_at for pending in holding)
+        self._flush_window()
+
+    def _still_holds(self, entry: WorldEntry) -> bool:
+        try:
+            current = self._world.get_entry(entry.key).current
+        except KeyError:
+            return False  # unregistered meanwhile
+        return current.id == entry.current.id
 
     async def _run_step(
         self, batch: list[WorldEntry], builder: _ReactionBuilder
